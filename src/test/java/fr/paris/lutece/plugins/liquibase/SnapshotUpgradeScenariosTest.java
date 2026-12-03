@@ -310,6 +310,30 @@ public class SnapshotUpgradeScenariosTest
         second.expectExecuted( list( ) );
         if ( AFTER )
         {
+            // no version stored (a v7 database) : nothing synchronized, as in 2.0.2 (takeover fix) ; the new script stays refused
+            first.expect( list( ), list( ) );
+            third.expect( list( ), list( ) );
+            assertTrue( third.refused.contains( ALPHA_UP_NEW ) );
+        }
+    }
+
+    @Test
+    public void s09bFirstLiquibaseRunWithStoredVersions( ) throws Exception
+    {
+        Site site = snapshotSite( "s09b", "Database without DATABASECHANGELOG whose datastore records the declared versions (core 8.0.0, alpha 1.1.0-SNAPSHOT) ; "
+                + "restart ; then a new script" );
+        v7Tables( site );
+        site.sql( "INSERT INTO core_datastore (entity_key, entity_value) VALUES ('core.plugins.status.core.version', '8.0.0')",
+                "INSERT INTO core_datastore (entity_key, entity_value) VALUES ('core.plugins.status.alpha.version', '1.1.0-SNAPSHOT')" );
+        site.note( "versions stored : core 8.0.0, alpha 1.1.0-SNAPSHOT" );
+        Start first = site.start( "1 first liquibase run" );
+        Start second = site.start( "2 restart" );
+        site.file( ALPHA_UP_NEW, ALPHA_UP_NEW_SQL );
+        Start third = site.start( "3 new script" );
+        first.expectExecuted( list( ) );
+        second.expectExecuted( list( ) );
+        if ( AFTER )
+        {
             first.expect( list( ), list( CORE_UP + "#1", ALPHA_UP_LOWER + "#1", ALPHA_UP_WX + "#data", ALPHA_UP_WX + "#ddl" ) );
             third.expect( list( ALPHA_UP_NEW + "#1" ), list( ) );
         }
@@ -330,8 +354,10 @@ public class SnapshotUpgradeScenariosTest
         second.expectExecuted( list( ) );
         if ( AFTER )
         {
-            first.expect( list( ), list( CORE_UP + "#1", ALPHA_UP_LOWER + "#1", ALPHA_UP_WX + "#data", ALPHA_UP_WX + "#ddl" ) );
-            third.expect( list( ALPHA_UP_NEW + "#1" ), list( ) );
+            // no version stored (a v7 database) : nothing synchronized, as in 2.0.2 (takeover fix) ; the new script stays refused
+            first.expect( list( ), list( ) );
+            third.expect( list( ), list( ) );
+            assertTrue( third.refused.contains( ALPHA_UP_NEW ) );
         }
     }
 
@@ -1083,6 +1109,217 @@ public class SnapshotUpgradeScenariosTest
         // the core create script is never included, before and after the fix
         assertFalse( second.included.contains( CORE_CREATE ) );
         assertFalse( third.included.contains( CORE_CREATE ) );
+    }
+
+    // ------------------------------------------------------------------ takeover of a v7 database (real core scripts)
+
+    private static final String[] CORE_V8_UPGRADES = { "sql/upgrade/update_db_lutece_core-7.9.9-8.0.0.sql", "sql/upgrade/update_db_lutece_core-8.0.0-8.0.1.sql",
+        "sql/upgrade/update_db_lutece_core-8.0.1-8.0.2.sql", "sql/upgrade/update_db_lutece_core-8.0.2-8.1.0.sql" };
+
+    /**
+     * A v7 database : the real create script of core 7.1.10 and plugin alpha 1.0.0, created outside the v8 run (as Ant did in v7).
+     *
+     * @param changelog DATABASECHANGELOG present but empty (plugin-liquibase 1.x on the v7 site, which runs nothing), else absent
+     * @param versions  versions recorded by plugin-liquibase 1.x (core 7.1.10, alpha 1.0.0), else none (a v7 core records none)
+     */
+    private void v7Database( Site site, boolean changelog, boolean versions, boolean alpha ) throws Exception
+    {
+        Path v7 = site._dir.resolve( "v7" );
+        Files.createDirectories( v7.resolve( "db" ) );
+        Files.createDirectories( v7.resolve( "sql/plugins/alpha/plugin" ) );
+        Files.copy( site._siteDir.resolve( "db/changelog-pre.xml" ), v7.resolve( "db/changelog.xml" ) );
+        Files.write( v7.resolve( "db/changelog.xml" ), new String( Files.readAllBytes( v7.resolve( "db/changelog.xml" ) ), StandardCharsets.UTF_8 )
+                .replaceAll( "<includeAll[^>]*>", "<includeAll path=\"sql\">" ).getBytes( StandardCharsets.UTF_8 ) );
+        try ( InputStream in = getClass( ).getClassLoader( ).getResourceAsStream( "lqtest/create_db_lutece_core-7.1.10.sql" ) )
+        {
+            Files.copy( in, v7.resolve( "sql/create_db_lutece_core.sql" ) );
+        }
+        if ( alpha )
+        {
+            Files.write( v7.resolve( "sql/plugins/alpha/plugin/create_db_alpha.sql" ), ALPHA_CREATE_W.getBytes( StandardCharsets.UTF_8 ) );
+        }
+        String buildProperties;
+        try ( InputStream in = getClass( ).getClassLoader( ).getResourceAsStream( "lqtest/build.properties" ) )
+        {
+            buildProperties = new String( in.readAllBytes( ), StandardCharsets.UTF_8 );
+        }
+        site.sql( "CREATE TABLE lq_log (script VARCHAR(255))" );
+        try ( Connection connection = site._db.connect( ) )
+        {
+            liquibase.database.Database database = liquibase.database.DatabaseFactory.getInstance( )
+                    .findCorrectDatabaseImplementation( new liquibase.database.jvm.JdbcConnection( connection ) );
+            fr.paris.lutece.utils.sql.SqlRegexpHelper helper = new fr.paris.lutece.utils.sql.SqlRegexpHelper(
+                    ( ) -> new java.io.ByteArrayInputStream( buildProperties.getBytes( StandardCharsets.UTF_8 ) ),
+                    fr.paris.lutece.utils.sql.SqlRegexpHelper.findDbName( site._db._url ) );
+            try ( liquibase.Liquibase lb = new liquibase.Liquibase( "db/changelog.xml",
+                    new RegexpFilteringResourceAccessor( new liquibase.resource.DirectoryResourceAccessor( v7 ), helper, false ), database ) )
+            {
+                lb.update( new liquibase.Contexts( ) );
+            }
+        }
+        site.sql( changelog ? "DELETE FROM DATABASECHANGELOG" : "DROP TABLE DATABASECHANGELOG" );
+        if ( !changelog )
+        {
+            site.sql( "DROP TABLE DATABASECHANGELOGLOCK" );
+        }
+        site.sql( "INSERT INTO core_datastore (entity_key, entity_value) VALUES ('core.plugins.status.alpha.installed', 'true')" );
+        if ( versions )
+        {
+            site.sql( "INSERT INTO core_datastore (entity_key, entity_value) VALUES ('core.plugins.status.core.version', '7.1.10')",
+                    "INSERT INTO core_datastore (entity_key, entity_value) VALUES ('core.plugins.status.alpha.version', '1.0.0')" );
+        }
+        site.note( "v7 database : real core 7.1.10 create" + ( alpha ? " + alpha 1.0.0" : "" ) + ( changelog ? ", DATABASECHANGELOG empty" : ", no DATABASECHANGELOG" )
+                + ( versions ? ", versions core 7.1.10 / alpha 1.0.0" : ", no version" ) );
+    }
+
+    /** the v8 war : real core 8.1.0-SNAPSHOT create and 7.9.9 -> 8.1.0 upgrades, alpha 1.1.0-SNAPSHOT */
+    private Site v8Site( String name, String title, boolean alpha ) throws Exception
+    {
+        Site site = new Site( name, title );
+        Path core = REAL.resolve( "lutece-core/src/sql" );
+        org.junit.jupiter.api.Assumptions.assumeTrue( Files.exists( core.resolve( "create_db_lutece_core.sql" ) ), "real clones not available" );
+        site.declare( "core", "8.1.0-SNAPSHOT" );
+        site.copy( core.resolve( "create_db_lutece_core.sql" ), CORE_CREATE );
+        for ( String upgrade : CORE_V8_UPGRADES )
+        {
+            site.copy( core.resolve( upgrade.substring( 4 ) ), upgrade );
+        }
+        try ( InputStream in = getClass( ).getClassLoader( ).getResourceAsStream( "lqtest/build.properties" ) )
+        {
+            site.file( "sql/build.properties", new String( in.readAllBytes( ), StandardCharsets.UTF_8 ) );
+        }
+        if ( alpha )
+        {
+            site.declare( "alpha", "1.1.0-SNAPSHOT" );
+            site.file( ALPHA_CREATE, ALPHA_CREATE_X );
+            site.file( ALPHA_UP_LOWER, ALPHA_UP_LOWER_SQL );
+            site.file( ALPHA_UP_WX, ALPHA_UP_WX_SQL );
+        }
+        return site;
+    }
+
+    private static void setVersion( Site site, String component, String version ) throws SQLException
+    {
+        site.sql( "DELETE FROM core_datastore WHERE entity_key = 'core.plugins.status." + component + ".version'",
+                "INSERT INTO core_datastore (entity_key, entity_value) VALUES ('core.plugins.status." + component + ".version', '" + version + "')" );
+    }
+
+    /** the rows of the core v7 -> v8 upgrade scripts added by a start */
+    private static long coreUpgradeRows( Start start )
+    {
+        return start.dbclNew.stream( ).filter( r -> r.startsWith( "sql/upgrade/update_db_lutece_core-" ) ).count( );
+    }
+
+    private static boolean coreUpgradesRecordedBy( Start start )
+    {
+        return list( CORE_V8_UPGRADES ).stream( ).allMatch( f -> start.dbclNew.stream( ).anyMatch( r -> r.startsWith( f + "#" ) ) );
+    }
+
+    /** the skill procedure from the first v8 start on : takeover-1 (core back to 7.1.10, alpha newer than any script), takeover-2 */
+    private void takeoverProcedure( Site site, String firstStartMode ) throws Exception
+    {
+        if ( firstStartMode != null )
+        {
+            site.prop( "liquibase.migration.mode", "true" );
+        }
+        Start first = site.start( "1 first v8 start" + ( firstStartMode != null ? " (" + firstStartMode + ")" : "" ) );
+        site.prop( "liquibase.migration.mode", "false" );
+        setVersion( site, "core", "7.1.10" );
+        setVersion( site, "alpha", "999.0.0" );
+        site.note( "takeover-1 : core back to 7.1.10, alpha 999.0.0 (newer than any script)" );
+        Start step4 = site.start( "4 core upgrades" );
+        setVersion( site, "alpha", "1.0.0" );
+        site.note( "takeover-2 : alpha back to 1.0.0" );
+        Start step5 = site.start( "5 component upgrades" );
+        Start sixth = site.start( "6 restart" );
+        first.expectExecuted( list( ) );
+        if ( AFTER )
+        {
+            assertEquals( 0, coreUpgradeRows( first ), "the first v8 start records no core v7 -> v8 upgrade : " + first.dbclNew );
+            assertTrue( first.syncCandidates.isEmpty( ), "nothing given to the sync on a v7 database : " + first.syncCandidates );
+            if ( "mariadb".equals( DB ) )
+            {
+                // the real core scripts are written for MariaDB / MySQL
+                assertTrue( step4.error == null, "core upgrades on the v7 schema : " + step4.error );
+                assertTrue( coreUpgradesRecordedBy( step4 ), "step 4 runs the core v7 -> v8 upgrades : " + step4.dbclNew );
+                step5.expectExecuted( list( ALPHA_UP_WX + "#data", ALPHA_UP_WX + "#ddl" ) );
+                sixth.expect( list( ), list( ) );
+            }
+            else
+            {
+                assertTrue( step4.error != null || coreUpgradesRecordedBy( step4 ), "step 4 runs (or attempts) the core upgrades : " + step4.dbclNew );
+            }
+        }
+    }
+
+    @Test
+    public void t1TakeoverOfAV7DatabaseWithoutChangelog( ) throws Exception
+    {
+        Site site = v8Site( "t1", "Takeover of a v7 database without DATABASECHANGELOG nor versions : first v8 start, then the skill procedure "
+                + "(takeover-1, start, takeover-2, start)", true );
+        v7Database( site, false, false, true );
+        takeoverProcedure( site, null );
+    }
+
+    @Test
+    public void t2TakeoverOfAV7DatabaseInMigrationMode( ) throws Exception
+    {
+        Site site = v8Site( "t2", "Same with the first v8 start in migration mode (skill step 3)", true );
+        v7Database( site, false, false, true );
+        takeoverProcedure( site, "migration mode" );
+    }
+
+    @Test
+    public void t3V7DatabaseUnderPluginLiquibase1( ) throws Exception
+    {
+        Site site = v8Site( "t3", "v7 database brought under plugin-liquibase 1.x (DATABASECHANGELOG present, versions core 7.1.10 / alpha 1.0.0) : "
+                + "v8 start, restart", true );
+        v7Database( site, true, true, true );
+        Start first = site.start( "1 v8 start" );
+        Start second = site.start( "2 restart" );
+        // the real core scripts do not log their execution : the files given to the sync are checked instead
+        assertTrue( first.syncCandidates.isEmpty( ), "nothing given to the sync : " + first.syncCandidates );
+        if ( "mariadb".equals( DB ) )
+        {
+            assertTrue( first.error == null, first.error );
+            assertTrue( coreUpgradesRecordedBy( first ), "the core upgrades run : " + first.dbclNew );
+            assertTrue( first.executed.containsAll( list( ALPHA_UP_WX + "#data", ALPHA_UP_WX + "#ddl" ) ), "the alpha upgrades run : " + first.executed );
+            second.expect( list( ), list( ) );
+        }
+        else
+        {
+            assertTrue( first.error != null || coreUpgradesRecordedBy( first ), "the core upgrades run (or are attempted) : " + first.dbclNew );
+        }
+    }
+
+    @Test
+    public void t5V7DatabaseWithAnEmptyChangelogAndNoVersion( ) throws Exception
+    {
+        Site site = v8Site( "t5", "v7 database with an empty DATABASECHANGELOG and no version at all (a first v8 start that stopped once liquibase "
+                + "created its tables), core only : start, then takeover-1 (core back to 7.1.10), start", false );
+        v7Database( site, true, false, false );
+        Start first = site.start( "1 v8 start" );
+        setVersion( site, "core", "7.1.10" );
+        site.note( "takeover-1 : core back to 7.1.10" );
+        Start second = site.start( "2 core upgrades" );
+        Start third = site.start( "3 restart" );
+        first.expectExecuted( list( ) );
+        assertFalse( first.included.contains( CORE_CREATE ), "the core create is never included on a non empty database" );
+        if ( AFTER )
+        {
+            assertEquals( 0, coreUpgradeRows( first ), "the core is not synchronized : no create script of the core recorded : " + first.dbclNew );
+            assertTrue( first.syncCandidates.stream( ).noneMatch( f -> f.startsWith( "sql/upgrade/" ) ), "core upgrades not given to the sync : " + first.syncCandidates );
+            if ( "mariadb".equals( DB ) )
+            {
+                assertTrue( second.error == null, second.error );
+                assertTrue( coreUpgradesRecordedBy( second ), "the core v7 -> v8 upgrades run : " + second.dbclNew );
+                third.expect( list( ), list( ) );
+            }
+            else
+            {
+                assertTrue( second.error != null || coreUpgradesRecordedBy( second ), "the core upgrades run (or are attempted) : " + second.dbclNew );
+            }
+        }
     }
 
     private static final Path REAL = Paths.get( System.getProperty( "lqtest.real.root", System.getProperty( "user.home" ) + "/lutece/workspace-plugins/correction-c4" ) );

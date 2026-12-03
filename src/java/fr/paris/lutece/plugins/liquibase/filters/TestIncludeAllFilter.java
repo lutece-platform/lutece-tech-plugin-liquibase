@@ -59,8 +59,8 @@ public class TestIncludeAllFilter implements IncludeAllFilter
                 include = false;
                 if (declaredVersion != null)
                 {
-                    // the datastore is set to the declared versions : the schema is assumed to hold every upgrade up to them
-                    LiquibaseRunnerContext.registerUpgradeSync(info, declaredVersion);
+                    // takeover of an existing database : synchronized only up to the version it already records
+                    LiquibaseRunnerContext.registerTakeoverSync(info, declaredVersion);
                 }
             }
             else if (declaredVersion == null)
@@ -85,14 +85,19 @@ public class TestIncludeAllFilter implements IncludeAllFilter
                 try
                 {
                     PluginVersion alreadyInstalledVersion = LiquibaseRunnerContext.componentVersion(info);
-                    if (LiquibaseRunnerContext.isLiquibaseNeverRan() || !LiquibaseRunnerContext.hasStoredVersion(info))
+                    if (LiquibaseRunnerContext.isLiquibaseNeverRan())
+                    {
+                        // takeover of an existing database (no DATABASECHANGELOG) : synchronized only up to the version it already
+                        // records ; a v7 database records none, its v7 -> v8 upgrade scripts must stay runnable (site takeover)
+                        LiquibaseRunnerContext.registerTakeoverSync(info, declaredVersion);
+                    }
+                    else if (!LiquibaseRunnerContext.hasStoredVersion(info) && LiquibaseRunnerContext.isSyncableWithoutVersion(info))
                     {
                         // the declared version will be stored at the end of this run while no upgrade script of the component runs :
-                        // - never ran : the plugin takes over an existing database, assumed to be at the declared versions
-                        // - no stored version : a new plugin (its create scripts are included below), or a run that stopped before
-                        //   storing the versions (another replica, a failure) : the core included, whose absent version reads as
-                        //   Integer.MAX_VALUE. Included create scripts may also have been run by another replica while this one
-                        //   waited for the liquibase lock : the changelog sync is idempotent and happens in every case.
+                        // a new plugin (its create scripts are included below), or a run that stopped before storing the versions
+                        // (another replica, a failure) : the core included, whose absent version reads as Integer.MAX_VALUE. Included
+                        // create scripts may also have been run by another replica while this one waited for the liquibase lock :
+                        // the changelog sync is idempotent and happens in every case.
                         LiquibaseRunnerContext.registerUpgradeSync(info, declaredVersion);
                     }
                     if (LiquibaseRunnerContext.isLiquibaseNeverRan())

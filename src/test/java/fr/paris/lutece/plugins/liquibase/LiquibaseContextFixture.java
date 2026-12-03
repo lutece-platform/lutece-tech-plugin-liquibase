@@ -93,4 +93,10 @@ public final class LiquibaseContextFixture
     {
         return LiquibaseRunnerContext.refusedFiles( );
     }
+
+    /** @param created whether DATABASECHANGELOG records a create script of the core */
+    public static void coreCreatedByLiquibase(boolean created)
+    {
+        LiquibaseRunnerContext.setCoreCreatedByLiquibase(created);
+    }
 }

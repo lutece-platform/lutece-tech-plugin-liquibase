@@ -63,6 +63,9 @@ public class LiquibaseRunnerContext
     private static final String LIQUIBASE_SAFE_RUN = "liquibase.safeRun";
 
 
+    /** whether DATABASECHANGELOG records a create script of the core : the core was created by liquibase, not taken over */
+    private static boolean coreCreatedByLiquibase;
+    private static final String SQL_CORE_CREATED = "SELECT COUNT(*) FROM DATABASECHANGELOG WHERE FILENAME LIKE '%create_db_lutece_core.sql'";
     private static boolean liquibaseNeverRan, emptyDb, bAcceptSnapshotVersion, bAcceptUnstableVersion, bEnabledDryRun,bEnableMigrationMode,bSafeRun;
     public static boolean isEmptyDb()
     {
@@ -120,6 +123,7 @@ public class LiquibaseRunnerContext
         LiquibaseRunnerContext.connection = connection;
         entries.clear();
         upgradeSyncs.clear();
+        fullySynced.clear();
         includedFiles.clear();
         syncedFiles.clear();
         refusedFiles.clear();
@@ -128,7 +132,9 @@ public class LiquibaseRunnerContext
         liquibaseNeverRan = StringUtils.isBlank(firstRunRequest) ? !hasTable(connection, CHANGELOG_TABLE) : runQuery(firstRunRequest, r -> r.getInt(1)) == 0;
         final String emptyDbRequest = store.getProperty(SQL__EMPTY_DB);
         emptyDb = StringUtils.isBlank(emptyDbRequest) ? !hasTable(connection, ANY_TABLE) : runQuery(emptyDbRequest, r -> r.getInt(1)) == 0;
-        AppLogService.info("LiquibaseRunnerContext liquibaseNeverRan : {} , emptyDb : {}", liquibaseNeverRan, emptyDb);
+        coreCreatedByLiquibase = !liquibaseNeverRan && coreCreateRecorded();
+        AppLogService.info("LiquibaseRunnerContext liquibaseNeverRan : {} , emptyDb : {} , coreCreatedByLiquibase : {}", liquibaseNeverRan, emptyDb,
+                coreCreatedByLiquibase);
     }
 
     /**
@@ -159,8 +165,10 @@ public class LiquibaseRunnerContext
         bEnabledDryRun = dryRun;
         bEnableMigrationMode = migrationMode;
         bSafeRun = safeRun;
+        coreCreatedByLiquibase = true;
         entries.clear();
         upgradeSyncs.clear();
+        fullySynced.clear();
         includedFiles.clear();
         syncedFiles.clear();
         refusedFiles.clear();
@@ -322,6 +330,71 @@ public class LiquibaseRunnerContext
             return;
         }
         upgradeSyncs.put(key, parseVersion(declaredVersion, info, "declared"));
+        fullySynced.add(key);
+    }
+
+    /**
+     * Tells whether a component without stored version, on a database where liquibase already ran, may be synchronized up to its
+     * declared version. True for a plugin or a theme : its create scripts are included in this run, or ran in a run that stopped
+     * before storing the versions. For the core, whose create scripts are never included on such a database, only when
+     * DATABASECHANGELOG records a create script of the core : a run that created the core and stopped before storing the versions.
+     * Otherwise the core was taken over (a v7 database whose first v8 run stopped once liquibase created its tables) and its v7 -&gt; v8
+     * upgrade scripts must stay runnable.
+     *
+     * @param info the SQL path info
+     * @return true if the sync up to the declared version is safe
+     */
+    public static boolean isSyncableWithoutVersion(SqlPathInfo info)
+    {
+        return info.isTheme() || !CORE_PLUGIN_NAME.equals(info.getPlugin()) || coreCreatedByLiquibase;
+    }
+
+    private static boolean coreCreateRecorded()
+    {
+        try
+        {
+            Integer count = runQuery(SQL_CORE_CREATED, r -> r.getInt(1));
+            return count != null && count > 0;
+        }
+        catch (SQLException e)
+        {
+            AppLogService.error("LiquibaseRunner could not read DATABASECHANGELOG", e);
+            return false;
+        }
+    }
+
+    /**
+     * Records the changelog sync of a component when the plugin takes over an existing database (first liquibase run, migration
+     * mode) : the schema is only known to hold the upgrades up to the version the datastore already records for the component, not
+     * up to the version the war declares (the end of the run records the declared one).
+     * <ul>
+     * <li>no stored version (a v7 database : the core and plugin-liquibase before 1.0 record none ; the core is not read as
+     * Integer.MAX_VALUE here) : no sync, as in plugin-liquibase 2.0.2, so that the v7 -&gt; v8 upgrade scripts stay runnable when the
+     * site takeover sets the versions back</li>
+     * <li>a stored version : the upgrade scripts whose target is lower than or equal to the lower of the stored and declared versions
+     * are recorded ; upgradesSynced is set only when the stored version reaches the declared one, the scripts between them being
+     * neither run nor recorded</li>
+     * </ul>
+     *
+     * @param info            the SQL path info of a file of the component
+     * @param declaredVersion the version declared by the component descriptor
+     */
+    public static void registerTakeoverSync(SqlPathInfo info, String declaredVersion)
+    {
+        String key = upgradesSyncedKey(info);
+        String stored = storedVersion(info);
+        if (stored == null || upgradeSyncs.containsKey(key))
+        {
+            return;
+        }
+        PluginVersion storedVersion = parseVersion(stored, info, "installed");
+        PluginVersion declared = parseVersion(declaredVersion, info, "declared");
+        boolean reachesDeclared = storedVersion.compareTo(declared) >= 0;
+        upgradeSyncs.put(key, reachesDeclared ? declared : storedVersion);
+        if (reachesDeclared)
+        {
+            fullySynced.add(key);
+        }
     }
 
     /**
@@ -402,7 +475,7 @@ public class LiquibaseRunnerContext
      */
     static void markUpgradesSynced()
     {
-        upgradeSyncs.keySet().forEach(key -> entries.add(new DatastoreEntry(key, UPGRADES_SYNCED)));
+        fullySynced.forEach(key -> entries.add(new DatastoreEntry(key, UPGRADES_SYNCED)));
     }
 
     /**
@@ -556,6 +629,8 @@ public class LiquibaseRunnerContext
 
     /** components whose upgrade scripts must be synchronized in this run : upgradesSynced key -> declared version */
     private static final Map<String, PluginVersion> upgradeSyncs = new LinkedHashMap<>();
+    /** the components of upgradeSyncs synchronized up to their declared version, which get the upgradesSynced key */
+    private static final Set<String> fullySynced = new HashSet<>();
 
     /**
      * Access to the datastore and the properties. Every datastore read and write and every property read of the run goes
@@ -620,6 +695,16 @@ public class LiquibaseRunnerContext
     public static String themeDeclaredVersion(String themeName)
     {
         return store.getProperty("themes." + themeName + ".version");
+    }
+
+    /**
+     * Sets whether DATABASECHANGELOG records a create script of the core (tests only)
+     *
+     * @param created the value
+     */
+    static void setCoreCreatedByLiquibase(boolean created)
+    {
+        coreCreatedByLiquibase = created;
     }
 
     /**

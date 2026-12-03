@@ -231,27 +231,53 @@ public class TestIncludeAllFilterTest
         assertEquals( "1.1.0-SNAPSHOT", LiquibaseContextFixture.DATASTORE.get( "core.theme.status.mytheme.version" ) );
     }
 
-    @Test
-    public void firstLiquibaseRunOnAnExistingDatabaseRunsNothingAndSyncsEverythingUpToTheDeclaredVersion( )
+    /** the four takeover cases, first liquibase run (neverRan) or migration mode */
+    private void takeover( boolean neverRan, boolean migrationMode )
     {
-        LiquibaseContextFixture.reset( true, false, true, true, false, false );
+        // a v7 database : no version stored (the core included) : nothing synchronized, as in 2.0.2
+        LiquibaseContextFixture.reset( neverRan, false, true, true, false, migrationMode );
         PluginMeta.getPluginsMeta( ).put( "alpha", "1.1.0-SNAPSHOT" );
+        PluginMeta.getPluginsMeta( ).put( "core", "8.1.0-SNAPSHOT" );
         assertFalse( _filter.include( CREATE ) );
-        assertFalse( _filter.include( UPDATE_EQUAL ) );
-        assertTrue( _syncFilter.include( UPDATE_EQUAL ) );
+        assertFalse( _filter.include( UPDATE_LOWER ) );
+        assertFalse( _filter.include( "sql/upgrade/update_db_lutece_core-7.9.9-8.0.0.sql" ) );
+        assertFalse( _syncFilter.include( UPDATE_LOWER ), "v7 database : the takeover must be able to run the upgrades" );
+        assertFalse( _syncFilter.include( UPDATE_EQUAL ) );
+        assertFalse( _syncFilter.include( "sql/upgrade/update_db_lutece_core-7.9.9-8.0.0.sql" ), "the core v7 -> v8 upgrade stays runnable" );
+
+        // a stored version equal to the declared one (a v8 database, the procedure for existing databases) : everything up to it
+        LiquibaseContextFixture.reset( neverRan, false, true, true, false, migrationMode );
+        PluginMeta.getPluginsMeta( ).put( "alpha", "1.1.0-SNAPSHOT" );
+        installed( ALPHA, "1.1.0-SNAPSHOT", null, false );
+        assertFalse( _filter.include( UPDATE_LOWER ) );
         assertTrue( _syncFilter.include( UPDATE_LOWER ) );
+        assertTrue( _syncFilter.include( UPDATE_EQUAL ) );
         assertFalse( _syncFilter.include( UPDATE_ABOVE ) );
+        LiquibaseContextFixture.closeAfterSync( );
+        assertEquals( "true", LiquibaseContextFixture.DATASTORE.get( ALPHA + "upgradesSynced" ) );
+
+        // a lower stored version (a v7 database brought under plugin-liquibase 1.x) : only up to it, no upgradesSynced
+        LiquibaseContextFixture.reset( neverRan, false, true, true, false, migrationMode );
+        PluginMeta.getPluginsMeta( ).put( "alpha", "1.1.0-SNAPSHOT" );
+        installed( ALPHA, "1.0.0", null, false );
+        assertFalse( _filter.include( UPDATE_LOWER ) );
+        assertTrue( _syncFilter.include( UPDATE_LOWER ), "0.9.0-1.0.0 : held by the 1.0.0 schema" );
+        assertFalse( _syncFilter.include( UPDATE_EQUAL ), "1.0.0-1.1.0 : not held, left runnable" );
+        LiquibaseContextFixture.closeAfterSync( );
+        assertNull( LiquibaseContextFixture.DATASTORE.get( ALPHA + "upgradesSynced" ) );
+        assertEquals( "1.1.0-SNAPSHOT", LiquibaseContextFixture.DATASTORE.get( ALPHA + "version" ), "the declared version is recorded, as before" );
     }
 
     @Test
-    public void migrationModeRunsNothingAndSyncsEverythingUpToTheDeclaredVersion( )
+    public void firstLiquibaseRunOnAnExistingDatabaseSyncsOnlyUpToTheStoredVersion( )
     {
-        LiquibaseContextFixture.reset( false, false, true, true, false, true );
-        PluginMeta.getPluginsMeta( ).put( "alpha", "1.1.0-SNAPSHOT" );
-        assertFalse( _filter.include( CREATE ) );
-        assertFalse( _filter.include( UPDATE_LOWER ) );
-        assertTrue( _syncFilter.include( UPDATE_LOWER ) );
-        assertFalse( _syncFilter.include( UPDATE_ABOVE ) );
+        takeover( true, false );
+    }
+
+    @Test
+    public void migrationModeSyncsOnlyUpToTheStoredVersion( )
+    {
+        takeover( false, true );
     }
 
     @Test
@@ -299,6 +325,19 @@ public class TestIncludeAllFilterTest
         assertFalse( _filter.include( "sql/create_db_lutece_core.sql" ) );
         assertFalse( _filter.include( "sql/upgrade/update_db_lutece_core-8.0.0-8.0.1.sql" ) );
         assertTrue( _syncFilter.include( "sql/upgrade/update_db_lutece_core-8.0.0-8.0.1.sql" ) );
+    }
+
+    @Test
+    public void takenOverCoreWithoutStoredVersionIsNotSynced( )
+    {
+        // a v7 database whose first v8 run stopped once liquibase created its tables : no core create script recorded
+        existingDb( true, true, "1.1.0-SNAPSHOT" );
+        LiquibaseContextFixture.coreCreatedByLiquibase( false );
+        PluginMeta.getPluginsMeta( ).put( "core", "8.1.0-SNAPSHOT" );
+        assertFalse( _filter.include( "sql/upgrade/update_db_lutece_core-7.9.9-8.0.0.sql" ) );
+        assertFalse( _syncFilter.include( "sql/upgrade/update_db_lutece_core-7.9.9-8.0.0.sql" ), "the takeover must still run it" );
+        assertTrue( _filter.include( CREATE ), "a plugin without version is still a new plugin" );
+        assertTrue( _syncFilter.include( UPDATE_EQUAL ) );
     }
 
     @Test
