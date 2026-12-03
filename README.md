@@ -29,8 +29,8 @@ By default the plugin does nothing. All configurations are defined in the `liqui
 
 | Property| Description| Default Value|
 |-----------------|-----------------|-----------------|
-|  `liquibase.accept.unstable.versions` | Allow running liquibase on update files of unstable versions (alpha, beta, rc) at every startup| false|
-|  `liquibase.accept.snapshot.versions` | Allow running liquibase on update files of snapshot versions at every startup| false|
+|  `liquibase.accept.unstable.versions` | Include the update scripts whose target version equals the installed unstable version (alpha, beta, rc) : liquibase then runs only the changesets missing from DATABASECHANGELOG. See *Upgrade scripts of a snapshot or unstable version*| false|
+|  `liquibase.accept.snapshot.versions` | Include the update scripts whose target version equals the installed snapshot version : liquibase then runs only the changesets missing from DATABASECHANGELOG. See *Upgrade scripts of a snapshot or unstable version*| false|
 
 ## Dry Run Mode
 
@@ -102,8 +102,11 @@ Example — after the rename of a plugin from `oldname` to `newname`, `sql/plugi
 -- preconditions onFail:MARK_RAN onError:MARK_RAN
 -- precondition-sql-check expectedResult:1 SELECT COUNT(DISTINCT 1) FROM DATABASECHANGELOG WHERE FILENAME LIKE 'sql/plugins/oldname/%'
 UPDATE core_datastore SET entity_key = REPLACE(entity_key,'core.plugins.status.oldname.','core.plugins.status.newname.') WHERE entity_key LIKE '%core.plugins.status.oldname.%';
-UPDATE DATABASECHANGELOG SET FILENAME = REPLACE(FILENAME,'sql/plugins/oldname/','sql/plugins/newname/') WHERE FILENAME LIKE 'sql/plugins/oldname/%';
+UPDATE DATABASECHANGELOG SET FILENAME = REPLACE(FILENAME,'oldname','newname') WHERE FILENAME LIKE 'sql/plugins/oldname/%';
 ```
+
+The `DATABASECHANGELOG` rewrite replaces the plugin name in the file names too (`create_db_oldname.sql`, `update_db_oldname-…`): a row keeping the former file name does not match the new script, which then runs again, for instance an update script of the installed snapshot version. The prerun script is mandatory for a rename : a renamed plugin shipped without it has no stored version under its new name and is installed as a new plugin, its create scripts included, and its update scripts up to the declared version are recorded as executed without running, so the changes they hold are never applied.
+
 
 The installed version then survives the rename: the main run sees it and includes the proper upgrade scripts, and the already-executed changesets keep their identity under the new paths.
 
@@ -114,6 +117,29 @@ Authoring rules:
 * A fix-up already executed under another path on existing sites must, when moved into the reserved file, declare its original identity with `logicalFilePath:` on its changeset line.
 * Execution order between `prerun_db_*` files is alphabetical by path; `runAfter` does not apply to the preliminary run, which is also skipped in migration mode.
 * A `prerun_db_*` file at an unexpected location, misnamed, or owned by an undeclared component is a packaging fault, reported like an unresolved component (startup aborted when `liquibase.safeRun=true`).
+
+
+# Upgrade scripts of a snapshot or unstable version
+
+By default an update script runs when its target version is above the version installed in the datastore (`core.plugins.status.<plugin>.version`, `core.theme.status.<theme>.version`). With `liquibase.accept.snapshot.versions=true` (resp. `liquibase.accept.unstable.versions=true`), when the installed version is a snapshot (resp. alpha, beta, rc), the update scripts whose target equals the installed version are given to liquibase as well, which runs only the changesets missing from `DATABASECHANGELOG`. A changeset or an update script added during the development of 1.1.0-SNAPSHOT thus runs once on the databases already at 1.1.0-SNAPSHOT.
+
+This only happens when `DATABASECHANGELOG` knows which update scripts the schema already holds :
+
+* the last script run for the component was an update script (`lastRunScriptType=update`) ;
+* or the run stored the version of the component while none was stored (fresh install, new plugin, run interrupted before storing the versions) or the plugin took over an existing database (first liquibase run, migration mode) : the update scripts whose target is lower than or equal to the declared version are then marked as executed in `DATABASECHANGELOG` without being run (liquibase changelog sync, also written to the output in dry run mode), and the key `core.plugins.status.<plugin>.upgradesSynced` (`core.themes.status.<theme>.upgradesSynced`) is set to true. The create scripts are assumed to hold every upgrade up to the declared version : an update script they do not reflect is recorded, never applied.
+
+A database created at a snapshot version by an earlier version of this plugin has neither : the update scripts of its installed version are not given to liquibase, as before (LUT-32093 : replaying them on a schema created at that version would apply them twice). They are reported at every startup by one WARN line per component ("… update file(s) of <component> <version> target its installed version … NOT included"). Procedure for such a database, once :
+
+1. start normally, and read the WARN lines ;
+2. apply by hand the changesets of the listed files that the schema lacks ;
+3. start once with `liquibase.migration.mode=true` : every update script up to the declared versions is recorded as executed without running, and `upgradesSynced` is set ;
+4. set `liquibase.migration.mode` back to `false`.
+
+A changeset added afterwards runs once. Never run step 3 before steps 1 and 2 : the changes the schema lacks would be recorded as executed and never applied. The `prerun_db` scripts are skipped during the start in migration mode (step 1 runs them). A component of such a database whose `lastRunScriptType` is already `update` (an update script with a target above the installed version ran) gets every update script of its installed version at the next startup, including those its create script already holds : check them before deploying, or apply the procedure above first.
+
+From X-SNAPSHOT to the release X : at the first startup of the release the installed version is still X-SNAPSHOT, so the scripts of X added since the last snapshot startup run once (properties set to true). Once the release is installed, no script of its version runs again.
+
+Authoring rule : add a changeset, never edit an executed one. Once a changeset is in `DATABASECHANGELOG`, run or marked as executed, liquibase validates its checksum whenever its file is given to it, and editing its body in place stops the startup with a checksum error. To change a script of the current snapshot, append a changeset to the file or add an update file.
 
 
 [Maven documentation and reports](https://dev.lutece.paris.fr/plugins/plugin-liquibase/)

@@ -5,7 +5,6 @@ import java.sql.SQLException;
 import fr.paris.lutece.plugins.liquibase.LiquibaseRunnerContext;
 import fr.paris.lutece.plugins.liquibase.PluginMeta;
 import fr.paris.lutece.portal.service.util.AppLogService;
-import fr.paris.lutece.portal.service.util.AppPropertiesService;
 import fr.paris.lutece.utils.sql.PluginVersion;
 import fr.paris.lutece.utils.sql.SqlPathInfo;
 import liquibase.changelog.IncludeAllFilter;
@@ -53,11 +52,16 @@ public class TestIncludeAllFilter implements IncludeAllFilter
             // A path resolving to a component that no descriptor (or themes.<name>.version property) declares
             // is a packaging fault, NOT a new plugin : a genuinely new plugin always ships its descriptor.
             // Treating it as new used to run create_db_* scripts (and their DROP TABLE) on populated databases.
-            final String declaredVersion = info.isTheme() ? AppPropertiesService.getProperty("themes." + info.getTheme() + ".version")
+            final String declaredVersion = info.isTheme() ? LiquibaseRunnerContext.themeDeclaredVersion(info.getTheme())
                     : PluginMeta.getPluginVersion(pluginName);
             if (LiquibaseRunnerContext.isEnableMigrationMode())
             {
                 include = false;
+                if (declaredVersion != null)
+                {
+                    // the datastore is set to the declared versions : the schema is assumed to hold every upgrade up to them
+                    LiquibaseRunnerContext.registerUpgradeSync(info, declaredVersion);
+                }
             }
             else if (declaredVersion == null)
             {
@@ -72,12 +76,25 @@ public class TestIncludeAllFilter implements IncludeAllFilter
                 {
                     setLastRunScriptType(info);
                  }
+                // the declared version is stored at the end of the run : the upgrades up to it are held by the create scripts
+                // (also for a component that ships no create script : its upgrades are never run on an empty database)
+                LiquibaseRunnerContext.registerUpgradeSync(info, declaredVersion);
             }
             else
             {
                 try
                 {
                     PluginVersion alreadyInstalledVersion = LiquibaseRunnerContext.componentVersion(info);
+                    if (LiquibaseRunnerContext.isLiquibaseNeverRan() || !LiquibaseRunnerContext.hasStoredVersion(info))
+                    {
+                        // the declared version will be stored at the end of this run while no upgrade script of the component runs :
+                        // - never ran : the plugin takes over an existing database, assumed to be at the declared versions
+                        // - no stored version : a new plugin (its create scripts are included below), or a run that stopped before
+                        //   storing the versions (another replica, a failure) : the core included, whose absent version reads as
+                        //   Integer.MAX_VALUE. Included create scripts may also have been run by another replica while this one
+                        //   waited for the liquibase lock : the changelog sync is idempotent and happens in every case.
+                        LiquibaseRunnerContext.registerUpgradeSync(info, declaredVersion);
+                    }
                     if (LiquibaseRunnerContext.isLiquibaseNeverRan())
                     {
                         // DB exists, never ran liquibase => consider it's a migration
@@ -96,9 +113,24 @@ public class TestIncludeAllFilter implements IncludeAllFilter
                         // DB exists, liquibase already ran, a version exists => run the (chosen) updates
                         include = info.getDstVersion().compareTo(alreadyInstalledVersion) > 0;
 
-                        if(!include &&  LiquibaseRunnerContext.LAST_RUN_SCRIPT_TYPE_UPDATE.equals(LiquibaseRunnerContext.pluginLastRunScriptType(pluginName)) && ((alreadyInstalledVersion.isSnapshot()&& LiquibaseRunnerContext.isAcceptSnapshotVersion() )||(alreadyInstalledVersion.isUnstable()&& LiquibaseRunnerContext.isAcceptUnstableVersion())))
-                        {    // if we accept snapshot and unstable versions (rc,beta,..) include also if the dst version is an unstable or  snapshot and equals to the installed version
+                        // if we accept snapshot and unstable versions (rc,beta,..) include also the update scripts whose dst version
+                        // equals the installed snapshot or unstable version, DATABASECHANGELOG then runs only the ones it does not know.
+                        // This is only safe when DATABASECHANGELOG knows the scripts the schema already holds (LUT-32093) :
+                        // - the last run script of the component was an update script, or
+                        // - the upgrade scripts covered by its create scripts were marked as executed (upgradesSynced)
+                        // A component created before upgradesSynced existed keeps the former behaviour.
+                        if(!include && isEqualVersionAccepted(alreadyInstalledVersion)
+                                && (LiquibaseRunnerContext.LAST_RUN_SCRIPT_TYPE_UPDATE.equals(LiquibaseRunnerContext.componentLastRunScriptType(info))
+                                        || LiquibaseRunnerContext.isComponentUpgradesSynced(info)))
+                        {
                             include = info.getDstVersion().compareTo(alreadyInstalledVersion) == 0;
+                        }
+                        else if (!include && isEqualVersionAccepted(alreadyInstalledVersion) && info.getDstVersion().compareTo(alreadyInstalledVersion) == 0)
+                        {
+                            // installed before the upgrade scripts were synchronized : DATABASECHANGELOG does not know which of the
+                            // scripts of this version the schema already holds, running them could apply them twice (LUT-32093)
+                            // reported once per component after the main update (LiquibaseRunnerContext.reportRefused)
+                            LiquibaseRunnerContext.recordRefused(changeLogPath, componentName, LiquibaseRunnerContext.storedVersion(info));
                         }
                         //finaly if we included an update script, we set the last run script type to update
                         if(include)
@@ -122,10 +154,27 @@ public class TestIncludeAllFilter implements IncludeAllFilter
             }
         }
         AppLogService.info("LiquibaseRunner : file {} {}included", changeLogPath, include ? "" : "NOT ");
+        if (include)
+        {
+            LiquibaseRunnerContext.recordIncluded(changeLogPath);
+        }
         return include;
     }
 
 
+
+    /**
+     * Tells whether the update scripts whose target equals the installed version may be included, because that version is a
+     * snapshot or an unstable (alpha, beta, rc) version accepted by the configuration
+     *
+     * @param installedVersion the installed version
+     * @return true if accepted
+     */
+    private static boolean isEqualVersionAccepted(PluginVersion installedVersion)
+    {
+        return (installedVersion.isSnapshot() && LiquibaseRunnerContext.isAcceptSnapshotVersion())
+                || (installedVersion.isUnstable() && LiquibaseRunnerContext.isAcceptUnstableVersion());
+    }
 
     /**
      * Sets the last run script type for the given SQL path info.

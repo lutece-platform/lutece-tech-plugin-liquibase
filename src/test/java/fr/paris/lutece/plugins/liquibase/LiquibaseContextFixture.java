@@ -68,6 +68,13 @@ public final class LiquibaseContextFixture
         LiquibaseRunnerContext.initState(neverRan, empty, acceptSnapshot, acceptUnstable, dryRun, migrationMode, safeRun);
     }
 
+    /** Ends the run as the runner does after a successful changelog sync : records upgradesSynced, then writes the datastore */
+    public static void closeAfterSync()
+    {
+        LiquibaseRunnerContext.markUpgradesSynced();
+        LiquibaseRunnerContext.close();
+    }
+
     /** Ends the run without changelog sync */
     public static void close()
     {
@@ -79,5 +86,11 @@ public final class LiquibaseContextFixture
     {
         LiquibaseRunnerContext.useStore(null);
         PluginMeta.getPluginsMeta().clear();
+    }
+
+    /** @return the upgrade files refused in this run because their component was never synchronized */
+    public static java.util.List<String> refused( )
+    {
+        return LiquibaseRunnerContext.refusedFiles( );
     }
 }

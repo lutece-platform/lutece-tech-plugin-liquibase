@@ -64,12 +64,12 @@
 						</tr>
 						<tr>
 							<td><code>liquibase.accept.unstable.versions</code></td>
-							<td>Allow running liquibase on update files of unstable versions (alpha, beta, rc) at every startup</td>
+							<td>Include the update scripts whose target version equals the installed unstable version (alpha, beta, rc) : liquibase then runs only the changesets missing from DATABASECHANGELOG. See Upgrade scripts of a snapshot or unstable version</td>
 							<td>false</td>
 						</tr>
 						<tr>
 							<td><code>liquibase.accept.snapshot.versions</code></td>
-							<td>Allow running liquibase on update files of snapshot versions at every startup</td>
+							<td>Include the update scripts whose target version equals the installed snapshot version : liquibase then runs only the changesets missing from DATABASECHANGELOG. See Upgrade scripts of a snapshot or unstable version</td>
 							<td>false</td>
 						</tr>
 					</table>
@@ -209,8 +209,27 @@ sql/plugins/&lt;plugin&gt;/modules/&lt;module&gt;/plugin/prerun_db_&lt;plugin&gt
 					<li>Never modify the body of an executed changeset without declaring validCheckSum.</li>
 					<li>A fix-up already executed under another path must, when moved into the reserved file, declare its original identity with logicalFilePath on its changeset line.</li>
 					<li>Execution order between prerun_db_* files is alphabetical by path ; runAfter does not apply to the preliminary run, which is also skipped in migration mode.</li>
+					<li>The prerun script is mandatory for a rename : a renamed plugin shipped without it has no stored version under its new name and is installed as a new plugin, its create scripts included, and its update scripts up to the declared version are recorded as executed without running, so the changes they hold are never applied.</li>
 					<li>A prerun_db_* file at an unexpected location, misnamed, or owned by an undeclared component is a packaging fault, reported like an unresolved component (startup aborted when liquibase.safeRun=true).</li>
 				</ul>
+			</section>
+			<section name="Upgrade scripts of a snapshot or unstable version">
+				<p>By default an update script runs when its target version is above the version installed in the datastore (<code>core.plugins.status.&lt;plugin&gt;.version</code>, <code>core.theme.status.&lt;theme&gt;.version</code>). With <code>liquibase.accept.snapshot.versions=true</code> (resp. <code>liquibase.accept.unstable.versions=true</code>), when the installed version is a snapshot (resp. alpha, beta, rc), the update scripts whose target equals the installed version are given to liquibase as well, which runs only the changesets missing from <code>DATABASECHANGELOG</code>. A changeset or an update script added during the development of 1.1.0-SNAPSHOT thus runs once on the databases already at 1.1.0-SNAPSHOT.</p>
+				<p>This only happens when <code>DATABASECHANGELOG</code> knows which update scripts the schema already holds :</p>
+				<ul>
+					<li>the last script run for the component was an update script (<code>lastRunScriptType=update</code>) ;</li>
+					<li>or the run stored the version of the component while none was stored (fresh install, new plugin, run interrupted before storing the versions) or the plugin took over an existing database (first liquibase run, migration mode) : the update scripts whose target is lower than or equal to the declared version are then marked as executed in <code>DATABASECHANGELOG</code> without being run (liquibase changelog sync, also written to the output in dry run mode), and the key <code>core.plugins.status.&lt;plugin&gt;.upgradesSynced</code> (<code>core.themes.status.&lt;theme&gt;.upgradesSynced</code>) is set to true. The create scripts are assumed to hold every upgrade up to the declared version : an update script they do not reflect is recorded, never applied.</li>
+				</ul>
+				<p>A database created at a snapshot version by an earlier version of this plugin has neither : the update scripts of its installed version are not given to liquibase, as before (LUT-32093 : replaying them on a schema created at that version would apply them twice). They are reported at every startup by one WARN line per component ("… update file(s) of &lt;component&gt; &lt;version&gt; target its installed version … NOT included"). Procedure for such a database, once :</p>
+				<ol>
+					<li>start normally, and read the WARN lines ;</li>
+					<li>apply by hand the changesets of the listed files that the schema lacks ;</li>
+					<li>start once with <code>liquibase.migration.mode=true</code> : every update script up to the declared versions is recorded as executed without running, and <code>upgradesSynced</code> is set ;</li>
+					<li>set <code>liquibase.migration.mode</code> back to <code>false</code>.</li>
+				</ol>
+				<p>A changeset added afterwards runs once. Never run step 3 before steps 1 and 2 : the changes the schema lacks would be recorded as executed and never applied. The <code>prerun_db</code> scripts are skipped during the start in migration mode (step 1 runs them). A component of such a database whose <code>lastRunScriptType</code> is already <code>update</code> (an update script with a target above the installed version ran) gets every update script of its installed version at the next startup, including those its create script already holds : check them before deploying, or apply the procedure above first.</p>
+				<p>From X-SNAPSHOT to the release X : at the first startup of the release the installed version is still X-SNAPSHOT, so the scripts of X added since the last snapshot startup run once (properties set to true). Once the release is installed, no script of its version runs again.</p>
+				<p>Authoring rule : add a changeset, never edit an executed one. Once a changeset is in <code>DATABASECHANGELOG</code>, run or marked as executed, liquibase validates its checksum whenever its file is given to it, and editing its body in place stops the startup with a checksum error. To change a script of the current snapshot, append a changeset to the file or add an update file.</p>
 			</section>
 	</body>
 </document>

@@ -5,15 +5,20 @@ import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
 import org.apache.commons.lang3.StringUtils;
 
 import fr.paris.lutece.portal.service.datastore.DatastoreService;
-import fr.paris.lutece.portal.service.plugin.PluginService;
 import fr.paris.lutece.portal.service.util.AppLogService;
 import fr.paris.lutece.portal.service.util.AppPropertiesService;
 import fr.paris.lutece.utils.sql.PluginVersion;
@@ -30,6 +35,9 @@ public class LiquibaseRunnerContext
     public static final String LAST_RUN_SCRIPT_TYPE_CREATE="create/init";
     /** Last run script type (update) */
     public static final String LAST_RUN_SCRIPT_TYPE_UPDATE="update";
+    /** Value of the upgradesSynced key once the upgrade scripts covered by the installed schema are recorded as executed */
+    private static final String UPGRADES_SYNCED = "true";
+    private static final String VERSION_SUFFIX = ".version";
     
     private static final String CORE_PLUGIN_NAME = "core";
     /**
@@ -74,6 +82,12 @@ public class LiquibaseRunnerContext
         return bAcceptUnstableVersion;
     }
 
+    /** Dry run mode is enabled when the property "liquibase.dryrun" is set to true */
+    public static boolean isDryRun()
+    {
+        return bEnabledDryRun;
+    }
+
     /** Migration mode is enabled when the property "liquibase.migration.mode" is set to true */
     public static boolean isEnableMigrationMode()
     {
@@ -105,11 +119,52 @@ public class LiquibaseRunnerContext
         bSafeRun=  propertyBoolean(LIQUIBASE_SAFE_RUN, true);
         LiquibaseRunnerContext.connection = connection;
         entries.clear();
+        upgradeSyncs.clear();
+        includedFiles.clear();
+        syncedFiles.clear();
+        refusedFiles.clear();
+        refusedByComponent.clear();
         final String firstRunRequest = store.getProperty(SQL__FIRST_LIQUIBASE_RUN_EVER);
         liquibaseNeverRan = StringUtils.isBlank(firstRunRequest) ? !hasTable(connection, CHANGELOG_TABLE) : runQuery(firstRunRequest, r -> r.getInt(1)) == 0;
         final String emptyDbRequest = store.getProperty(SQL__EMPTY_DB);
         emptyDb = StringUtils.isBlank(emptyDbRequest) ? !hasTable(connection, ANY_TABLE) : runQuery(emptyDbRequest, r -> r.getInt(1)) == 0;
         AppLogService.info("LiquibaseRunnerContext liquibaseNeverRan : {} , emptyDb : {}", liquibaseNeverRan, emptyDb);
+    }
+
+    /**
+     * Sets the state {@link #init(Connection)} computes, without a database nor properties (tests only)
+     *
+     * @param neverRan       whether liquibase never ran on the database
+     * @param empty          whether the database is empty
+     * @param acceptSnapshot liquibase.accept.snapshot.versions
+     * @param acceptUnstable liquibase.accept.unstable.versions
+     * @param dryRun         liquibase.dryrun
+     * @param migrationMode  liquibase.migration.mode
+     */
+    static void initState(boolean neverRan, boolean empty, boolean acceptSnapshot, boolean acceptUnstable, boolean dryRun, boolean migrationMode)
+    {
+        initState(neverRan, empty, acceptSnapshot, acceptUnstable, dryRun, migrationMode, false);
+    }
+
+    /**
+     * Same, with liquibase.safeRun
+     */
+    static void initState(boolean neverRan, boolean empty, boolean acceptSnapshot, boolean acceptUnstable, boolean dryRun, boolean migrationMode,
+            boolean safeRun)
+    {
+        liquibaseNeverRan = neverRan;
+        emptyDb = empty;
+        bAcceptSnapshotVersion = acceptSnapshot;
+        bAcceptUnstableVersion = acceptUnstable;
+        bEnabledDryRun = dryRun;
+        bEnableMigrationMode = migrationMode;
+        bSafeRun = safeRun;
+        entries.clear();
+        upgradeSyncs.clear();
+        includedFiles.clear();
+        syncedFiles.clear();
+        refusedFiles.clear();
+        refusedByComponent.clear();
     }
 
     /**
@@ -119,6 +174,8 @@ public class LiquibaseRunnerContext
      */
     static void close()
     {
+      AppLogService.info("LiquibaseRunner summary : {} file(s) included in the update, {} upgrade file(s) given to the changelog sync",
+              includedFiles.size(), syncedFiles.size());
      
       if(isEnableMigrationMode())
      {
@@ -131,7 +188,10 @@ public class LiquibaseRunnerContext
      if(!bEnabledDryRun )
       {
           AppLogService.info(" updating datastore with plugins version and theme versions");
-          entries.stream().forEach(entry -> store.set(entry.key, entry.value));
+          // the version keys last : a stop in the middle must not leave a version without its lastRunScriptType and upgradesSynced
+          // keys, the component would then never be synchronized ; without its version, the next run starts it over
+          entries.stream().sorted(Comparator.comparing((DatastoreEntry entry) -> entry.key.endsWith(VERSION_SUFFIX)))
+                  .forEach(entry -> store.set(entry.key, entry.value));
      }
      else 
      {
@@ -155,10 +215,10 @@ public class LiquibaseRunnerContext
      */
     public static PluginVersion componentVersion(SqlPathInfo info) throws SQLException
     {
-        String version = store.get(info.isTheme()?themeVersionKey(info.getTheme()):pluginVersionKey(info.getFullPluginName()));
+        String version = storedVersion(info);
         if (!info.isTheme()  && version == null && CORE_PLUGIN_NAME.equals(info.getPlugin()))
             version = "" + Integer.MAX_VALUE;
-        return PluginVersion.of(version);
+        return parseVersion(version, info, "installed");
     }
 
 
@@ -219,6 +279,148 @@ public class LiquibaseRunnerContext
         return store.get(pluginLastRunScriptTypeKey(pluginName));
     }
 
+    /**
+     * Looks the type of the last run script (create/init or update) of the component (plugin or theme) of a SQL file in the DB.
+     *
+     * @param info the SQL path info
+     * @return the type of the last run script as a string ("create/init" or "update"), or null if not found
+     */
+    public static String componentLastRunScriptType(SqlPathInfo info)
+    {
+        return store.get(info.isTheme() ? themeLastRunScriptTypeKey(info.getTheme()) : pluginLastRunScriptTypeKey(info.getFullPluginName()));
+    }
+
+    /**
+     * Tells whether the upgrade scripts covered by the installed schema of the component of a SQL file are recorded in
+     * DATABASECHANGELOG (see {@link #registerUpgradeSync(SqlPathInfo, String)}) : DATABASECHANGELOG then knows which upgrade
+     * scripts of the component ran, and the ones it does not know may be run.
+     *
+     * @param info the SQL path info
+     * @return true if the upgrade scripts of the component were synchronized
+     */
+    public static boolean isComponentUpgradesSynced(SqlPathInfo info)
+    {
+        return UPGRADES_SYNCED.equals(store.get(upgradesSyncedKey(info)));
+    }
+
+    /**
+     * Records that the schema of the component of a SQL file is, at the end of this run, assumed to be at the declared
+     * version without its upgrade scripts having run : no version of the component is stored yet (fresh install, new plugin,
+     * another replica installing it at the same time, a run interrupted before storing the versions), or the plugin takes over
+     * an existing database (first liquibase run, migration mode). The upgrade scripts whose target version is lower than or equal to the declared
+     * version are then marked as executed in DATABASECHANGELOG without being run (changelog sync), so that an upgrade
+     * script added later for the same (snapshot or unstable) version is told apart from the ones the schema already holds.
+     *
+     * @param info            the SQL path info of a file of the component
+     * @param declaredVersion the version declared by the component descriptor
+     */
+    public static void registerUpgradeSync(SqlPathInfo info, String declaredVersion)
+    {
+        String key = upgradesSyncedKey(info);
+        if (upgradeSyncs.containsKey(key))
+        {
+            return;
+        }
+        upgradeSyncs.put(key, parseVersion(declaredVersion, info, "declared"));
+    }
+
+    /**
+     * Parses a version of the component of a SQL file, failing with a message naming both
+     *
+     * @param version the version, or null
+     * @param info    the SQL path info
+     * @param kind    "declared" or "installed"
+     * @return the version, or null
+     * @throws IllegalStateException if PluginVersion cannot parse it (e.g. 1.0.0-beta-01-SNAPSHOT)
+     */
+    private static PluginVersion parseVersion(String version, SqlPathInfo info, String kind)
+    {
+        try
+        {
+            return PluginVersion.of(version);
+        }
+        catch (RuntimeException e)
+        {
+            String component = info.isTheme() ? "theme " + info.getTheme() : info.getFullPluginName();
+            throw new IllegalStateException("LiquibaseRunner : the " + kind + " version '" + version + "' of " + component
+                    + " cannot be parsed (supported : 1.2.3, 1.2.3-SNAPSHOT, 1.2.3-alpha-01, 1.2.3-beta-01, 1.2.3-rc-01) : startup aborted", e);
+        }
+    }
+
+    /**
+     * Tells whether a version of the component of a SQL file is stored in the datastore (the core has no default here)
+     *
+     * @param info the SQL path info
+     * @return true if a version is stored
+     */
+    public static boolean hasStoredVersion(SqlPathInfo info)
+    {
+        return storedVersion(info) != null;
+    }
+
+    /**
+     * The version of the component of a SQL file stored in the datastore
+     *
+     * @param info the SQL path info
+     * @return the version, or null
+     */
+    public static String storedVersion(SqlPathInfo info)
+    {
+        return store.get(info.isTheme() ? themeVersionKey(info.getTheme()) : pluginVersionKey(info.getFullPluginName()));
+    }
+
+    /**
+     * Tells whether a SQL file is an upgrade script to mark as executed by the changelog sync of this run : its component
+     * was registered by {@link #registerUpgradeSync(SqlPathInfo, String)} and its target version is lower than or equal to the
+     * declared version.
+     *
+     * @param info the SQL path info
+     * @return true if the file must be synchronized
+     */
+    public static boolean isUpgradeSyncTarget(SqlPathInfo info)
+    {
+        if (info.isCreate() || info.getDstVersion() == null)
+        {
+            return false;
+        }
+        PluginVersion declaredVersion = upgradeSyncs.get(upgradesSyncedKey(info));
+        return declaredVersion != null && info.getDstVersion().compareTo(declaredVersion) <= 0;
+    }
+
+    /**
+     * Tells whether some component needs the changelog sync of its upgrade scripts in this run
+     *
+     * @return true if at least one component was registered
+     */
+    public static boolean hasUpgradeSync()
+    {
+        return !upgradeSyncs.isEmpty();
+    }
+
+    /**
+     * Records, for the datastore update done by {@link #close()}, that the changelog sync of the registered components succeeded
+     */
+    static void markUpgradesSynced()
+    {
+        upgradeSyncs.keySet().forEach(key -> entries.add(new DatastoreEntry(key, UPGRADES_SYNCED)));
+    }
+
+    /**
+     * The keys of the components registered for the changelog sync, in registration order
+     *
+     * @return an unmodifiable view
+     */
+    static Set<String> upgradeSyncKeys()
+    {
+        return Collections.unmodifiableSet(upgradeSyncs.keySet());
+    }
+
+    private static String upgradesSyncedKey(SqlPathInfo info)
+    {
+        return info.isTheme() ? "core.themes.status." + info.getTheme() + ".upgradesSynced"
+                : "core.plugins.status." + info.getFullPluginName() + ".upgradesSynced";
+    }
+
 
     private static String pluginVersionKey(String pluginName)
     {
@@ -277,6 +479,84 @@ public class LiquibaseRunnerContext
 
     private static final Set<DatastoreEntry> entries = new HashSet<>();
 
+    /** files included by the main changelog filter in this run (included, not necessarily executed) */
+    private static final List<String> includedFiles = new ArrayList<>();
+    /** upgrade files given to the changelog sync in this run */
+    private static final List<String> syncedFiles = new ArrayList<>();
+    /** upgrade files targeting the installed snapshot or unstable version, refused because their component was never synchronized */
+    private static final List<String> refusedFiles = new ArrayList<>();
+
+    /** the same, per component : "component (installed version)" -> files */
+    private static final Map<String, List<String>> refusedByComponent = new LinkedHashMap<>();
+
+    /**
+     * Records an upgrade file targeting the installed snapshot or unstable version, refused because its component was never synchronized
+     *
+     * @param path             the SQL file path
+     * @param componentName    the plugin or theme name
+     * @param installedVersion the installed version
+     */
+    public static void recordRefused(String path, String componentName, String installedVersion)
+    {
+        refusedFiles.add(path);
+        refusedByComponent.computeIfAbsent(componentName + " " + installedVersion, k -> new ArrayList<>()).add(path);
+    }
+
+    /**
+     * Logs, once per component, the upgrade files targeting its installed snapshot or unstable version that were refused because it
+     * was installed before this plugin recorded the upgrades its create scripts hold. A WARN, not an error : on a database created
+     * before, it is repeated at every startup for the scripts the create scripts already hold.
+     */
+    static void reportRefused()
+    {
+        refusedByComponent.forEach((component, files) -> AppLogService.getLogger().warn(
+                "LiquibaseRunner : {} update file(s) of {} target its installed version, which was installed before plugin-liquibase recorded the "
+                        + "upgrades its create scripts hold (no upgradesSynced key) : NOT included. If they hold changes the schema lacks, see the "
+                        + "procedure for existing databases in the README of plugin-liquibase. Files : {}",
+                files.size(), component, files));
+    }
+
+    /** @return the upgrade files refused in this run because their component was never synchronized */
+    static List<String> refusedFiles()
+    {
+        return Collections.unmodifiableList(refusedFiles);
+    }
+
+    /**
+     * Records a file included by the main changelog filter
+     *
+     * @param path the SQL file path
+     */
+    public static void recordIncluded(String path)
+    {
+        includedFiles.add(path);
+    }
+
+    /**
+     * Records an upgrade file given to the changelog sync
+     *
+     * @param path the SQL file path
+     */
+    public static void recordSynced(String path)
+    {
+        syncedFiles.add(path);
+    }
+
+    /** @return the files included by the main changelog filter in this run */
+    static List<String> includedFiles()
+    {
+        return Collections.unmodifiableList(includedFiles);
+    }
+
+    /** @return the upgrade files given to the changelog sync in this run */
+    static List<String> syncedFiles()
+    {
+        return Collections.unmodifiableList(syncedFiles);
+    }
+
+    /** components whose upgrade scripts must be synchronized in this run : upgradesSynced key -> declared version */
+    private static final Map<String, PluginVersion> upgradeSyncs = new LinkedHashMap<>();
+
     /**
      * Access to the datastore and the properties. Every datastore read and write and every property read of the run goes
      * through it, so that tests can replace the core services (which need the webapp and the application pool) with their own.
@@ -332,6 +612,17 @@ public class LiquibaseRunnerContext
     }
 
     /**
+     * The version a theme declares through the themes.&lt;theme&gt;.version property
+     *
+     * @param themeName the theme name
+     * @return the version, or null if the theme declares none
+     */
+    public static String themeDeclaredVersion(String themeName)
+    {
+        return store.getProperty("themes." + themeName + ".version");
+    }
+
+    /**
      * Replaces the datastore access (tests only)
      *
      * @param testStore the store to use, null for the core datastore
@@ -339,38 +630,6 @@ public class LiquibaseRunnerContext
     static void useStore(Store testStore)
     {
         store = testStore == null ? DATASTORE : testStore;
-    }
-
-    /**
-     * Sets the state {@link #init(Connection)} computes, without a database nor properties (tests only)
-     *
-     * @param neverRan       whether liquibase never ran on the database
-     * @param empty          whether the database is empty
-     * @param acceptSnapshot liquibase.accept.snapshot.versions
-     * @param acceptUnstable liquibase.accept.unstable.versions
-     * @param dryRun         liquibase.dryrun
-     * @param migrationMode  liquibase.migration.mode
-     * @param safeRun        liquibase.safeRun
-     */
-    static void initState(boolean neverRan, boolean empty, boolean acceptSnapshot, boolean acceptUnstable, boolean dryRun, boolean migrationMode)
-    {
-        initState(neverRan, empty, acceptSnapshot, acceptUnstable, dryRun, migrationMode, false);
-    }
-
-    /**
-     * Same, with liquibase.safeRun
-     */
-    static void initState(boolean neverRan, boolean empty, boolean acceptSnapshot, boolean acceptUnstable, boolean dryRun, boolean migrationMode,
-            boolean safeRun)
-    {
-        liquibaseNeverRan = neverRan;
-        emptyDb = empty;
-        bAcceptSnapshotVersion = acceptSnapshot;
-        bAcceptUnstableVersion = acceptUnstable;
-        bEnabledDryRun = dryRun;
-        bEnableMigrationMode = migrationMode;
-        bSafeRun = safeRun;
-        entries.clear();
     }
 
     /**

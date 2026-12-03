@@ -23,6 +23,7 @@ import fr.paris.lutece.portal.service.util.AppPropertiesService;
 import fr.paris.lutece.utils.sql.PluginVersion;
 import fr.paris.lutece.utils.sql.SqlRegexpHelper;
 import liquibase.Contexts;
+import liquibase.LabelExpression;
 import liquibase.Liquibase;
 import liquibase.database.Database;
 import liquibase.database.DatabaseFactory;
@@ -212,10 +213,11 @@ public class LiquibaseRunner implements IEarlyInitializationService
     }
 
     /**
-     * Runs the changelogs on the database : pre-execution scripts, main changelog, then the datastore update (component
-     * versions, last run script types). Closes nothing.
+     * Runs the changelogs on the database : pre-execution scripts, main changelog, changelog sync of the upgrade scripts the
+     * installed schema holds, then the datastore update (component versions, last run script types, upgradesSynced keys).
+     * Closes nothing.
      *
-     * The runs share the same Database instance : liquibase caches its changelog history and lock services per
+     * The three runs share the same Database instance : liquibase caches its changelog history and lock services per
      * Database, and two instances wrapping the same JDBC connection are equal, so a second instance would get the service
      * bound to the first one and to its executor : in dry run mode its DATABASECHANGELOG rows would go to the database
      * instead of the dry run output (liquibase 5.0.4). Each update resets the cached state of the database when it ends.
@@ -243,9 +245,36 @@ public class LiquibaseRunner implements IEarlyInitializationService
             runPrerunScripts(database, resourceAccessor, null);
             liquibase.update(new Contexts());
         }
+        LiquibaseRunnerContext.reportRefused();
+        syncUpgradeScripts(database, resourceAccessor, dryRunWriter);
         // closing the context bumps plugin versions in the datastore
         // only if all went as planned
         LiquibaseRunnerContext.close();
+    }
+
+    /**
+     * Marks as executed in DATABASECHANGELOG, without running them, the upgrade scripts the installed schema already holds
+     * (see {@link fr.paris.lutece.plugins.liquibase.filters.UpgradeSyncIncludeAllFilter}), in a liquibase changelog sync of
+     * db/changelog-sync.xml run after the main update, on the same Database. In dry run mode the sync statements go to the
+     * dry run output. The Liquibase object is not closed here, closing it would close the shared connection.
+     */
+    static void syncUpgradeScripts(Database database, ResourceAccessor resourceAccessor, Writer dryRunWriter) throws Exception
+    {
+        if (!LiquibaseRunnerContext.hasUpgradeSync())
+        {
+            return;
+        }
+        AppLogService.info("LiquibaseRunner marking as executed the upgrade scripts covered by the installed schema of {}", LiquibaseRunnerContext.upgradeSyncKeys());
+        Liquibase sync = new Liquibase("db/changelog-sync.xml", resourceAccessor, database);
+        if (dryRunWriter != null)
+        {
+            sync.changeLogSync(new Contexts(), new LabelExpression(), dryRunWriter);
+        }
+        else
+        {
+            sync.changeLogSync(new Contexts(), new LabelExpression());
+            LiquibaseRunnerContext.markUpgradesSynced();
+        }
     }
 
     /**

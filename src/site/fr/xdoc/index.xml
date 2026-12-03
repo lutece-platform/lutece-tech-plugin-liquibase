@@ -64,12 +64,12 @@
 						</tr>
 						<tr>
 							<td><code>liquibase.accept.unstable.versions</code></td>
-							<td>Autoriser l'exécution de liquibase sur les fichiers de mise à jour des versions instables (alpha, beta, rc) à chaque démarrage</td>
+							<td>Inclure les scripts de mise à jour dont la version cible est égale à la version instable installée (alpha, beta, rc) : liquibase n'exécute alors que les changesets absents de DATABASECHANGELOG. Voir Scripts de mise à jour d'une version snapshot ou instable</td>
 							<td>false</td>
 						</tr>
 						<tr>
 							<td><code>liquibase.accept.snapshot.versions</code></td>
-							<td>Autoriser l'exécution de liquibase sur les fichiers de mise à jour des versions snapshot à chaque démarrage</td>
+							<td>Inclure les scripts de mise à jour dont la version cible est égale à la version snapshot installée : liquibase n'exécute alors que les changesets absents de DATABASECHANGELOG. Voir Scripts de mise à jour d'une version snapshot ou instable</td>
 							<td>false</td>
 						</tr>
 					</table>
@@ -178,6 +178,24 @@ INSERT INTO genatt_entry_type (id_type, title, ...) VALUES (1, 'Bouton radio', .
 					<code>specific</code> d'un <code>ant</code> manuel n'applique pas la directive. Un fichier <code>prerun_db_*</code> n'est
 					jamais lu pour y chercher une directive : elle se déclare dans un script ordinaire du plugin.
 				</p>
+			</section>
+			<section name="Scripts de mise à jour d'une version snapshot ou instable">
+				<p>Par défaut un script de mise à jour s'exécute quand sa version cible est supérieure à la version installée dans le datastore (<code>core.plugins.status.&lt;plugin&gt;.version</code>, <code>core.theme.status.&lt;thème&gt;.version</code>). Avec <code>liquibase.accept.snapshot.versions=true</code> (resp. <code>liquibase.accept.unstable.versions=true</code>), quand la version installée est une snapshot (resp. alpha, beta, rc), les scripts de mise à jour dont la cible est égale à la version installée sont aussi donnés à liquibase, qui n'exécute que les changesets absents de <code>DATABASECHANGELOG</code>. Un changeset ou un script de mise à jour ajouté pendant le développement de 1.1.0-SNAPSHOT s'exécute ainsi une fois sur les bases déjà en 1.1.0-SNAPSHOT.</p>
+				<p>Cela n'a lieu que si <code>DATABASECHANGELOG</code> connaît les scripts de mise à jour que le schéma contient déjà :</p>
+				<ul>
+					<li>le dernier script exécuté pour le composant est un script de mise à jour (<code>lastRunScriptType=update</code>) ;</li>
+					<li>ou le run a enregistré la version du composant alors qu'aucune n'était enregistrée (installation, nouveau plugin, run interrompu avant l'enregistrement des versions), ou le plugin a pris en charge une base existante (première exécution de liquibase, mode migration) : les scripts de mise à jour dont la cible est inférieure ou égale à la version déclarée sont alors marqués exécutés dans <code>DATABASECHANGELOG</code> sans être joués (changelog sync de liquibase, écrit dans la sortie en mode simulation), et la clé <code>core.plugins.status.&lt;plugin&gt;.upgradesSynced</code> (<code>core.themes.status.&lt;thème&gt;.upgradesSynced</code>) passe à true. Les scripts de création sont supposés contenir toutes les mises à jour jusqu'à la version déclarée : un script de mise à jour qu'ils ne reflètent pas est enregistré, jamais appliqué.</li>
+				</ul>
+				<p>Une base créée en version snapshot par une version antérieure de ce plugin n'a ni l'un ni l'autre : les scripts de mise à jour de sa version installée ne sont pas donnés à liquibase, comme avant (LUT-32093 : les rejouer sur un schéma créé dans cette version les appliquerait deux fois). Ils sont signalés à chaque démarrage par une ligne WARN par composant (« … update file(s) of &lt;composant&gt; &lt;version&gt; target its installed version … NOT included »). Procédure pour une telle base, une seule fois :</p>
+				<ol>
+					<li>démarrer normalement et lire les lignes WARN ;</li>
+					<li>appliquer à la main les changesets des fichiers listés qui manquent au schéma ;</li>
+					<li>démarrer une fois avec <code>liquibase.migration.mode=true</code> : tous les scripts de mise à jour jusqu'aux versions déclarées sont enregistrés comme exécutés sans être joués, et <code>upgradesSynced</code> est posé ;</li>
+					<li>remettre <code>liquibase.migration.mode</code> à <code>false</code>.</li>
+				</ol>
+				<p>Un changeset ajouté ensuite s'exécute une fois. Ne jamais faire l'étape 3 avant les étapes 1 et 2 : les changements absents du schéma seraient enregistrés comme exécutés et jamais appliqués. Les scripts <code>prerun_db</code> ne sont pas exécutés pendant le démarrage en mode migration (l'étape 1 les exécute). Un composant d'une telle base dont <code>lastRunScriptType</code> vaut déjà <code>update</code> (un script de cible supérieure à la version installée a été exécuté) reçoit au démarrage suivant tous les scripts de mise à jour de sa version installée, y compris ceux que son script de création contient déjà : les vérifier avant le déploiement, ou appliquer d'abord la procédure ci-dessus.</p>
+				<p>De X-SNAPSHOT à la release X : au premier démarrage de la release, la version installée est encore X-SNAPSHOT, donc les scripts de X ajoutés depuis le dernier démarrage en snapshot s'exécutent une fois (propriétés à true). Une fois la release installée, aucun script de sa version ne s'exécute plus.</p>
+				<p>Règle d'écriture : ajouter un changeset, ne jamais modifier un changeset exécuté. Dès qu'un changeset est dans <code>DATABASECHANGELOG</code>, exécuté ou marqué exécuté, liquibase valide sa somme de contrôle chaque fois que son fichier lui est donné, et modifier son corps sur place arrête le démarrage (erreur de checksum). Pour changer un script de la snapshot en cours, ajouter un changeset au fichier ou un nouveau fichier de mise à jour.</p>
 			</section>
 	</body>
 </document>
