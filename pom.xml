@@ -73,6 +73,13 @@
 			<artifactId>library-lutece-unit-testing</artifactId>
 			<scope>test</scope>
 		</dependency>
+		<!-- in-memory and file databases of the unit and scenario tests -->
+		<dependency>
+			<groupId>org.hsqldb</groupId>
+			<artifactId>hsqldb</artifactId>
+			<version>2.7.4</version>
+			<scope>test</scope>
+		</dependency>
 	</dependencies>
 
 	<properties>

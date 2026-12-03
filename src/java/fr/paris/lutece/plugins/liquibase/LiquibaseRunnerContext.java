@@ -98,15 +98,16 @@ public class LiquibaseRunnerContext
     static void init(Connection connection) throws SQLException
     {
         
-        bAcceptSnapshotVersion=  AppPropertiesService.getPropertyBoolean(LIQUIBASE_ACCEPT_SNAPSHOT_VERSIONS, false);
-        bAcceptUnstableVersion=  AppPropertiesService.getPropertyBoolean(LIQUIBASE_ACCEPT_UNSTABLE_VERSIONS, false);
-        bEnabledDryRun=  AppPropertiesService.getPropertyBoolean("liquibase.dryrun", false);
-        bEnableMigrationMode=  AppPropertiesService.getPropertyBoolean("liquibase.migration.mode", false);
-        bSafeRun=  AppPropertiesService.getPropertyBoolean(LIQUIBASE_SAFE_RUN, true);
+        bAcceptSnapshotVersion=  propertyBoolean(LIQUIBASE_ACCEPT_SNAPSHOT_VERSIONS, false);
+        bAcceptUnstableVersion=  propertyBoolean(LIQUIBASE_ACCEPT_UNSTABLE_VERSIONS, false);
+        bEnabledDryRun=  propertyBoolean("liquibase.dryrun", false);
+        bEnableMigrationMode=  propertyBoolean("liquibase.migration.mode", false);
+        bSafeRun=  propertyBoolean(LIQUIBASE_SAFE_RUN, true);
         LiquibaseRunnerContext.connection = connection;
-        final String firstRunRequest = AppPropertiesService.getProperty(SQL__FIRST_LIQUIBASE_RUN_EVER);
+        entries.clear();
+        final String firstRunRequest = store.getProperty(SQL__FIRST_LIQUIBASE_RUN_EVER);
         liquibaseNeverRan = StringUtils.isBlank(firstRunRequest) ? !hasTable(connection, CHANGELOG_TABLE) : runQuery(firstRunRequest, r -> r.getInt(1)) == 0;
-        final String emptyDbRequest = AppPropertiesService.getProperty(SQL__EMPTY_DB);
+        final String emptyDbRequest = store.getProperty(SQL__EMPTY_DB);
         emptyDb = StringUtils.isBlank(emptyDbRequest) ? !hasTable(connection, ANY_TABLE) : runQuery(emptyDbRequest, r -> r.getInt(1)) == 0;
         AppLogService.info("LiquibaseRunnerContext liquibaseNeverRan : {} , emptyDb : {}", liquibaseNeverRan, emptyDb);
     }
@@ -130,7 +131,7 @@ public class LiquibaseRunnerContext
      if(!bEnabledDryRun )
       {
           AppLogService.info(" updating datastore with plugins version and theme versions");
-          entries.stream().forEach(entry -> DatastoreService.setDataValue(entry.key, entry.value));
+          entries.stream().forEach(entry -> store.set(entry.key, entry.value));
      }
      else 
      {
@@ -154,7 +155,7 @@ public class LiquibaseRunnerContext
      */
     public static PluginVersion componentVersion(SqlPathInfo info) throws SQLException
     {
-        String version = DatastoreService.getDataValue(info.isTheme()?themeVersionKey(info.getTheme()):pluginVersionKey(info.getFullPluginName()), null);
+        String version = store.get(info.isTheme()?themeVersionKey(info.getTheme()):pluginVersionKey(info.getFullPluginName()));
         if (!info.isTheme()  && version == null && CORE_PLUGIN_NAME.equals(info.getPlugin()))
             version = "" + Integer.MAX_VALUE;
         return PluginVersion.of(version);
@@ -215,7 +216,7 @@ public class LiquibaseRunnerContext
      */
     public static String  pluginLastRunScriptType(String pluginName) 
     {
-        return DatastoreService.getDataValue(pluginLastRunScriptTypeKey(pluginName), null);
+        return store.get(pluginLastRunScriptTypeKey(pluginName));
     }
 
 
@@ -275,6 +276,102 @@ public class LiquibaseRunnerContext
     }
 
     private static final Set<DatastoreEntry> entries = new HashSet<>();
+
+    /**
+     * Access to the datastore and the properties. Every datastore read and write and every property read of the run goes
+     * through it, so that tests can replace the core services (which need the webapp and the application pool) with their own.
+     */
+    interface Store
+    {
+        /**
+         * @param key a property name
+         * @return the value, or null
+         */
+        String getProperty(String key);
+
+        /**
+         * @param key a datastore key
+         * @return the value, or null
+         */
+        String get(String key);
+
+        /**
+         * @param key   a datastore key
+         * @param value the value to store
+         */
+        void set(String key, String value);
+    }
+
+    private static final Store DATASTORE = new Store()
+    {
+        @Override
+        public String getProperty(String key)
+        {
+            return AppPropertiesService.getProperty(key);
+        }
+
+        @Override
+        public String get(String key)
+        {
+            return DatastoreService.getDataValue(key, null);
+        }
+
+        @Override
+        public void set(String key, String value)
+        {
+            DatastoreService.setDataValue(key, value);
+        }
+    };
+
+    private static Store store = DATASTORE;
+
+    private static boolean propertyBoolean(String key, boolean defaultValue)
+    {
+        String value = store.getProperty(key);
+        return value == null ? defaultValue : Boolean.parseBoolean(value.trim());
+    }
+
+    /**
+     * Replaces the datastore access (tests only)
+     *
+     * @param testStore the store to use, null for the core datastore
+     */
+    static void useStore(Store testStore)
+    {
+        store = testStore == null ? DATASTORE : testStore;
+    }
+
+    /**
+     * Sets the state {@link #init(Connection)} computes, without a database nor properties (tests only)
+     *
+     * @param neverRan       whether liquibase never ran on the database
+     * @param empty          whether the database is empty
+     * @param acceptSnapshot liquibase.accept.snapshot.versions
+     * @param acceptUnstable liquibase.accept.unstable.versions
+     * @param dryRun         liquibase.dryrun
+     * @param migrationMode  liquibase.migration.mode
+     * @param safeRun        liquibase.safeRun
+     */
+    static void initState(boolean neverRan, boolean empty, boolean acceptSnapshot, boolean acceptUnstable, boolean dryRun, boolean migrationMode)
+    {
+        initState(neverRan, empty, acceptSnapshot, acceptUnstable, dryRun, migrationMode, false);
+    }
+
+    /**
+     * Same, with liquibase.safeRun
+     */
+    static void initState(boolean neverRan, boolean empty, boolean acceptSnapshot, boolean acceptUnstable, boolean dryRun, boolean migrationMode,
+            boolean safeRun)
+    {
+        liquibaseNeverRan = neverRan;
+        emptyDb = empty;
+        bAcceptSnapshotVersion = acceptSnapshot;
+        bAcceptUnstableVersion = acceptUnstable;
+        bEnabledDryRun = dryRun;
+        bEnableMigrationMode = migrationMode;
+        bSafeRun = safeRun;
+        entries.clear();
+    }
 
     /**
      * Sets the plugin version in the datastore (later, when all SQL files have been executed)
