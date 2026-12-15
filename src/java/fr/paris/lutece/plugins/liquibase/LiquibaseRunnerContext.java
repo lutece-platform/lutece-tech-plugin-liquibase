@@ -6,6 +6,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -23,6 +24,7 @@ import fr.paris.lutece.portal.service.util.AppLogService;
 import fr.paris.lutece.portal.service.util.AppPropertiesService;
 import fr.paris.lutece.utils.sql.PluginVersion;
 import fr.paris.lutece.utils.sql.SqlPathInfo;
+import liquibase.GlobalConfiguration;
 
 /**
  * Static context holder for shared data during a liquibase run.
@@ -52,7 +54,6 @@ public class LiquibaseRunnerContext
      * A result of 0 means first run
      */
     private static final String SQL__EMPTY_DB = "liquibase.empty.db.request";
-    private static final String CHANGELOG_TABLE = "DATABASECHANGELOG";
     private static final String ANY_TABLE = "%";
     private static final String[] TABLE_TYPES = { "TABLE" };
 
@@ -65,7 +66,7 @@ public class LiquibaseRunnerContext
 
     /** whether DATABASECHANGELOG records a create script of the core : the core was created by liquibase, not taken over */
     private static boolean coreCreatedByLiquibase;
-    private static final String SQL_CORE_CREATED = "SELECT COUNT(*) FROM DATABASECHANGELOG WHERE FILENAME LIKE '%create_db_lutece_core.sql'";
+    private static final String SQL_CORE_CREATED = "SELECT COUNT(*) FROM %s WHERE FILENAME LIKE '%%create_db_lutece_core.sql'";
     private static boolean liquibaseNeverRan, emptyDb, bAcceptSnapshotVersion, bAcceptUnstableVersion, bEnabledDryRun,bEnableMigrationMode,bSafeRun;
     public static boolean isEmptyDb()
     {
@@ -129,9 +130,10 @@ public class LiquibaseRunnerContext
         refusedFiles.clear();
         refusedByComponent.clear();
         final String firstRunRequest = store.getProperty(SQL__FIRST_LIQUIBASE_RUN_EVER);
-        liquibaseNeverRan = StringUtils.isBlank(firstRunRequest) ? !hasTable(connection, CHANGELOG_TABLE) : runQuery(firstRunRequest, r -> r.getInt(1)) == 0;
+        liquibaseNeverRan = StringUtils.isBlank(firstRunRequest) ? !hasTable(connection, changelogTableName()) : runQuery(firstRunRequest, r -> r.getInt(1)) == 0;
         final String emptyDbRequest = store.getProperty(SQL__EMPTY_DB);
-        emptyDb = StringUtils.isBlank(emptyDbRequest) ? !hasTable(connection, ANY_TABLE) : runQuery(emptyDbRequest, r -> r.getInt(1)) == 0;
+        emptyDb = StringUtils.isBlank(emptyDbRequest) ? !hasTableBesides(connection, changelogTableName(), changelogLockTableName())
+                : runQuery(emptyDbRequest, r -> r.getInt(1)) == 0;
         coreCreatedByLiquibase = !liquibaseNeverRan && coreCreateRecorded();
         AppLogService.info("LiquibaseRunnerContext liquibaseNeverRan : {} , emptyDb : {} , coreCreatedByLiquibase : {}", liquibaseNeverRan, emptyDb,
                 coreCreatedByLiquibase);
@@ -353,7 +355,7 @@ public class LiquibaseRunnerContext
     {
         try
         {
-            Integer count = runQuery(SQL_CORE_CREATED, r -> r.getInt(1));
+            Integer count = runQuery(String.format(SQL_CORE_CREATED, changelogTableName()), r -> r.getInt(1));
             return count != null && count > 0;
         }
         catch (SQLException e)
@@ -772,6 +774,48 @@ public class LiquibaseRunnerContext
         {
             return tables.next();
         }
+    }
+
+    /**
+     * Tells whether the catalog and schema of the connection hold a table other than the given ones (LUT-35940) : the liquibase tables
+     * do not make a database non empty. Liquibase creates them before it takes its lock, while it reads the changelog : a first
+     * startup that stops then (a second replica creating them at the same time, a kill, a timeout) leaves them alone in the schema,
+     * and the next startup must still install the core.
+     *
+     * @param connection the connection
+     * @param ignored    the names of the tables to ignore, in any case
+     * @return true if another table exists
+     * @throws SQLException if the metadata cannot be read
+     */
+    static boolean hasTableBesides(Connection connection, String... ignored) throws SQLException
+    {
+        DatabaseMetaData metaData = connection.getMetaData();
+        String pattern = metaData.storesLowerCaseIdentifiers() ? ANY_TABLE.toLowerCase(Locale.ROOT)
+                : metaData.storesUpperCaseIdentifiers() ? ANY_TABLE.toUpperCase(Locale.ROOT) : ANY_TABLE;
+        try (ResultSet tables = metaData.getTables(connection.getCatalog(), connection.getSchema(), pattern, TABLE_TYPES))
+        {
+            while (tables.next())
+            {
+                String name = tables.getString("TABLE_NAME");
+                if (Arrays.stream(ignored).noneMatch(name::equalsIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /** @return the name of the liquibase changelog table (liquibase.databaseChangeLogTableName, DATABASECHANGELOG by default) */
+    static String changelogTableName()
+    {
+        return GlobalConfiguration.DATABASECHANGELOG_TABLE_NAME.getCurrentValue();
+    }
+
+    /** @return the name of the liquibase lock table (liquibase.databaseChangeLogLockTableName, DATABASECHANGELOGLOCK by default) */
+    static String changelogLockTableName()
+    {
+        return GlobalConfiguration.DATABASECHANGELOGLOCK_TABLE_NAME.getCurrentValue();
     }
 
     /**

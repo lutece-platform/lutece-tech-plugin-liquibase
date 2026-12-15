@@ -60,6 +60,7 @@ Par défaut, le plugin ne fait rien. Toutes les configurations sont définies da
 
 Un changeset sans aucune instruction (seulement des commentaires ou des directives liquibase) est retiré de son fichier avec un WARN : liquibase le refuse ("'sql' is required") et arrêterait le démarrage, même quand le changeset est seulement marqué comme exécuté. Il n'est jamais enregistré dans `DATABASECHANGELOG` ; une instruction ajoutée plus tard s'exécute une fois.
 
+Une base qui ne contient que les tables de liquibase (`DATABASECHANGELOG`, `DATABASECHANGELOGLOCK`, ou les noms fixés par `liquibase.databaseChangeLogTableName` / `liquibase.databaseChangeLogLockTableName`) est vide : liquibase les crée avant de prendre son verrou, et un premier démarrage arrêté à ce moment (second réplica, arrêt forcé, délai dépassé) est repris depuis le début par le suivant.
 
 
 # Ordre d'exécution : la directive d'en-tête runAfter

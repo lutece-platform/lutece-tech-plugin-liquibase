@@ -1100,15 +1100,26 @@ public class SnapshotUpgradeScenariosTest
     @Test
     public void s33FirstStartDyingAfterTheLiquibaseTables( ) throws Exception
     {
-        Site site = snapshotSite( "s33", "Race extended by the reviewer, NOT fixed : a first startup dies once liquibase created DATABASECHANGELOG(LOCK), "
-                + "before the core tables ; restart twice" );
+        Site site = snapshotSite( "s33", "A first startup dies once liquibase created DATABASECHANGELOG(LOCK), before the core tables ; restart twice "
+                + "(LUT-35940)" );
         site.liquibaseTablesOnly( "1 dies after the liquibase tables" );
         Start second = site.start( "2 restart" );
         Start third = site.start( "3 restart" );
-        // the database is no longer empty (the liquibase tables count) and the absent core version reads Integer.MAX_VALUE :
-        // the core create script is never included, before and after the fix
-        assertFalse( second.included.contains( CORE_CREATE ) );
-        assertFalse( third.included.contains( CORE_CREATE ) );
+        if ( AFTER )
+        {
+            // the liquibase tables do not make the database non empty : the restart installs everything, as a first startup
+            assertTrue( second.included.contains( CORE_CREATE ), "core create included : " + second.included );
+            second.expect( list( CORE_CREATE + "#1", ALPHA_CREATE + "#1" ), list( CORE_UP + "#1", ALPHA_UP_LOWER + "#1", ALPHA_UP_WX + "#data", ALPHA_UP_WX + "#ddl" ) );
+            assertEquals( "true", second.datastore.get( "core.plugins.status.alpha.upgradesSynced" ) );
+            third.expect( list( ), list( ) );
+        }
+        else
+        {
+            // the database is no longer empty (the liquibase tables count) and the absent core version reads Integer.MAX_VALUE :
+            // the core create script is never included
+            assertFalse( second.included.contains( CORE_CREATE ) );
+            assertFalse( third.included.contains( CORE_CREATE ) );
+        }
     }
 
     private static final String ALPHA_UP_EMPTY = "sql/plugins/alpha/upgrade/update_db_alpha-1.0.6-1.1.0.sql";

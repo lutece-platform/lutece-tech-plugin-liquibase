@@ -60,6 +60,7 @@ By default the plugin does nothing. All configurations are defined in the `liqui
 
 A changeset without any statement (only comments or liquibase directives) is left out of its file with a WARN : liquibase refuses it ("'sql' is required") and would stop the startup, even when the changeset is only marked as executed. It is never recorded in `DATABASECHANGELOG` ; a statement added to it later runs once.
 
+A database holding only the liquibase tables (`DATABASECHANGELOG`, `DATABASECHANGELOGLOCK`, or the names set by `liquibase.databaseChangeLogTableName` / `liquibase.databaseChangeLogLockTableName`) is empty : liquibase creates them before it takes its lock, and a first startup stopped then (a second replica, a kill, a timeout) is started over by the next one.
 
 
 # Script ordering: the runAfter header directive
