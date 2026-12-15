@@ -66,6 +66,19 @@ public class RegexpFilteringResourceAccessorTest
     }
 
     @Test
+    public void failOnErrorOnlyOnTheDeclarations( )
+    {
+        assertEquals( "-- changeset p:1 failOnError:false", RegexpFilteringResourceAccessor.injectFailOnErrorFalse( "-- changeset p:1" ) );
+        assertEquals( "--changeset p:1 failOnError:false", RegexpFilteringResourceAccessor.injectFailOnErrorFalse( "--changeset p:1" ) );
+        assertEquals( "-- changeset p:1 failOnError:true", RegexpFilteringResourceAccessor.injectFailOnErrorFalse( "-- changeset p:1 failOnError:true" ) );
+        // a comment in the body of a changeset is part of its checksum (document 6.0.1-7.0.0, workflow-unittree 3.0.2-3.1.0)
+        assertEquals( "-- a changeset whose precondition fails is attempted again", RegexpFilteringResourceAccessor
+                .injectFailOnErrorFalse( "-- a changeset whose precondition fails is attempted again" ) );
+        assertEquals( "-- This changeset rewrites the data of the site.", RegexpFilteringResourceAccessor
+                .injectFailOnErrorFalse( "-- This changeset rewrites the data of the site." ) );
+    }
+
+    @Test
     public void statementDetection( )
     {
         boolean [ ] block = { false };

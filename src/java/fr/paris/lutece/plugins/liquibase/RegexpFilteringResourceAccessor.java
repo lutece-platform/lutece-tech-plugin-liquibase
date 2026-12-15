@@ -31,7 +31,6 @@ import liquibase.resource.ResourceAccessor;
  */
 public class RegexpFilteringResourceAccessor implements ResourceAccessor
 {
-    private static final String CHANGESET_MARKER = "changeset ";
     private static final String FAIL_ON_ERROR_ATTR = "failOnError:";
     private static final String SQL_EXTENSION = ".sql";
     private static final String COMMENT = "--";
@@ -239,12 +238,13 @@ public class RegexpFilteringResourceAccessor implements ResourceAccessor
 
     /**
      * Injects failOnError:false into changeset declaration lines.
-     * Handles both "-- changeset" and "--changeset" formats.
+     * Handles both "-- changeset" and "--changeset" formats. Only a declaration : a comment of a changeset that holds the word
+     * changeset is part of its text, hence of its checksum, and must stay as it is.
      */
-    private String injectFailOnErrorFalse(String line)
+    static String injectFailOnErrorFalse(String line)
     {
         String trimmed = line.trim();
-        if (trimmed.startsWith("--") && trimmed.contains(CHANGESET_MARKER) && !trimmed.contains(FAIL_ON_ERROR_ATTR))
+        if (CHANGESET_LINE.matcher(line).find() && !trimmed.contains(FAIL_ON_ERROR_ATTR))
         {
             return line + " failOnError:false";
         }
