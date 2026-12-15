@@ -58,6 +58,9 @@ By default the plugin does nothing. All configurations are defined in the `liqui
 |-----------------|-----------------|-----------------|
 |  `liquibase.failOnError` | Stop on SQL error in a changeset (true) or continue with the next changesets (false)| true|
 
+A changeset without any statement (only comments or liquibase directives) is left out of its file with a WARN : liquibase refuses it ("'sql' is required") and would stop the startup, even when the changeset is only marked as executed. It is never recorded in `DATABASECHANGELOG` ; a statement added to it later runs once.
+
+
 
 # Script ordering: the runAfter header directive
 

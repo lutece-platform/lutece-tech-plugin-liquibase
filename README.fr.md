@@ -58,6 +58,9 @@ Par défaut, le plugin ne fait rien. Toutes les configurations sont définies da
 |-----------------|-----------------|-----------------|
 |  `liquibase.failOnError` | Arrêter sur une erreur SQL dans un changeset (true) ou continuer avec les changesets suivants (false)| true|
 
+Un changeset sans aucune instruction (seulement des commentaires ou des directives liquibase) est retiré de son fichier avec un WARN : liquibase le refuse ("'sql' is required") et arrêterait le démarrage, même quand le changeset est seulement marqué comme exécuté. Il n'est jamais enregistré dans `DATABASECHANGELOG` ; une instruction ajoutée plus tard s'exécute une fois.
+
+
 
 # Ordre d'exécution : la directive d'en-tête runAfter
 

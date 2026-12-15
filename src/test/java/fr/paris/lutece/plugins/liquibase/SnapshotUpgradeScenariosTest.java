@@ -1111,6 +1111,46 @@ public class SnapshotUpgradeScenariosTest
         assertFalse( third.included.contains( CORE_CREATE ) );
     }
 
+    private static final String ALPHA_UP_EMPTY = "sql/plugins/alpha/upgrade/update_db_alpha-1.0.6-1.1.0.sql";
+    /** an upgrade script whose first changeset holds no statement (quicklinks 2.1.3-2.1.4, childpages, linkpages), then a real one */
+    private static final String ALPHA_UP_EMPTY_SQL = "-- liquibase formatted sql\r\n-- changeset lqtest:empty\r\n-- preconditions onFail:MARK_RAN onError:WARN\r\n\r\n"
+            + script( ALPHA_UP_EMPTY, "1|ALTER TABLE alpha_t ADD c5 INT" ).replace( "--liquibase formatted sql\n", "" );
+    /** an upgrade script holding a single changeset without any statement */
+    private static final String ALPHA_UP_ONLY_EMPTY = "sql/plugins/alpha/upgrade/update_db_alpha-1.0.5-1.1.0.sql";
+    private static final String ALPHA_UP_ONLY_EMPTY_SQL = "-- liquibase formatted sql\n-- changeset lqtest:only-empty\n-- comment nothing to do\n";
+
+    @Test
+    public void s34ChangesetWithoutStatement( ) throws Exception
+    {
+        Site site = snapshotSite( "s34", "Upgrade scripts holding a changeset without any statement (LUT-30890) : fresh install (changelog sync), restart" );
+        site.file( ALPHA_UP_EMPTY, ALPHA_UP_EMPTY_SQL );
+        site.file( ALPHA_UP_ONLY_EMPTY, ALPHA_UP_ONLY_EMPTY_SQL );
+        Start first = site.start( "1 fresh" );
+        Start second = site.start( "2 restart" );
+
+        Site update = releaseSite( "s34b", "Same scripts on the update path : 1.0.0 installed, then 1.1.0 with the scripts" );
+        update.start( "1 release 1.0.0" );
+        update.declare( "alpha", "1.1.0" );
+        update.file( ALPHA_UP_WX, ALPHA_UP_WX_SQL );
+        update.file( ALPHA_UP_EMPTY, ALPHA_UP_EMPTY_SQL );
+        update.file( ALPHA_UP_ONLY_EMPTY, ALPHA_UP_ONLY_EMPTY_SQL );
+        Start upgraded = update.start( "2 upgrade to 1.1.0" );
+        Start restarted = update.start( "3 restart" );
+        if ( AFTER )
+        {
+            first.expect( list( CORE_CREATE + "#1", ALPHA_CREATE + "#1" ),
+                    list( CORE_UP + "#1", ALPHA_UP_LOWER + "#1", ALPHA_UP_WX + "#data", ALPHA_UP_WX + "#ddl", ALPHA_UP_EMPTY + "#1" ) );
+            assertEquals( 0, first.count( "DATABASECHANGELOG", "ID IN ('empty', 'only-empty')" ), "the empty changesets are never recorded" );
+            second.expect( list( ), list( ) );
+            upgraded.expect( list( ALPHA_UP_WX + "#data", ALPHA_UP_WX + "#ddl", ALPHA_UP_EMPTY + "#1" ), list( ) );
+            restarted.expect( list( ), list( ) );
+        }
+        else
+        {
+            assertTrue( first.error != null && first.error.contains( "'sql' is required" ), "the sync fails on the empty changeset : " + first.error );
+        }
+    }
+
     // ------------------------------------------------------------------ takeover of a v7 database (real core scripts)
 
     private static final String[] CORE_V8_UPGRADES = { "sql/upgrade/update_db_lutece_core-7.9.9-8.0.0.sql", "sql/upgrade/update_db_lutece_core-8.0.0-8.0.1.sql",
