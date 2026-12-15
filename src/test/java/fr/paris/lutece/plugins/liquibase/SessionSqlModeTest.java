@@ -44,7 +44,7 @@ public class SessionSqlModeTest
     @Test
     public void testNothingOnOtherDatabases( ) throws Exception
     {
-        Connection connection = connection( "jdbc:postgresql://db:5432/lutece" );
+        Connection connection = connection( "jdbc:hsqldb:hsql://db/lutece" );
 
         try ( LiquibaseRunner.SessionSqlMode mode = new LiquibaseRunner.SessionSqlMode( connection ) )
         {
@@ -54,10 +54,45 @@ public class SessionSqlModeTest
         assertTrue( _listSql.isEmpty( ) );
     }
 
+    @Test
+    public void testMySqlStringsOnPostgresql( ) throws Exception
+    {
+        Connection connection = connection( "jdbc:postgresql://db:5432/lutece" );
+
+        try ( LiquibaseRunner.SessionSqlMode mode = new LiquibaseRunner.SessionSqlMode( connection ) )
+        {
+            // during the run : standard_conforming_strings and escape_string_warning off
+            assertEquals( List.of( "standard_conforming_strings", "standard_conforming_strings", "off", "escape_string_warning",
+                    "escape_string_warning", "off" ), _listParameters );
+            _listParameters.clear( );
+        }
+
+        // restored to the values read before (the fake connection answers MODE)
+        assertEquals( List.of( "standard_conforming_strings", "standard_conforming_strings", MODE, "escape_string_warning", "escape_string_warning",
+                MODE ), _listParameters );
+        assertTrue( _listSql.stream( ).allMatch( s -> s.equals( "SELECT current_setting(?)" ) || s.equals( "SELECT set_config(?, ?, false)" ) ),
+                _listSql.toString( ) );
+    }
+
     private Connection connection( String strUrl )
     {
         DatabaseMetaData metaData = proxy( DatabaseMetaData.class, ( p, m, a ) -> "getURL".equals( m.getName( ) ) ? strUrl : null );
-        ResultSet resultSet = proxy( ResultSet.class, new java.lang.reflect.InvocationHandler( )
+        ResultSet resultSet = resultSet( );
+        Statement statement = proxy( Statement.class, ( p, m, a ) -> {
+            if ( "executeQuery".equals( m.getName( ) ) )
+            {
+                _listSql.add( (String) a [0] );
+                return resultSet;
+            }
+            return null;
+        } );
+        return connection( metaData, statement );
+    }
+
+    /** a result set of one row answering MODE */
+    private static ResultSet resultSet( )
+    {
+        return proxy( ResultSet.class, new java.lang.reflect.InvocationHandler( )
         {
             private boolean _bRead;
 
@@ -77,14 +112,10 @@ public class SessionSqlModeTest
                 }
             }
         } );
-        Statement statement = proxy( Statement.class, ( p, m, a ) -> {
-            if ( "executeQuery".equals( m.getName( ) ) )
-            {
-                _listSql.add( (String) a [0] );
-                return resultSet;
-            }
-            return null;
-        } );
+    }
+
+    private Connection connection( DatabaseMetaData metaData, Statement statement )
+    {
         return proxy( Connection.class, ( p, m, a ) -> {
             switch( m.getName( ) )
             {
@@ -98,6 +129,10 @@ public class SessionSqlModeTest
                         if ( "setString".equals( pm.getName( ) ) )
                         {
                             _listParameters.add( pa [1] );
+                        }
+                        if ( "executeQuery".equals( pm.getName( ) ) )
+                        {
+                            return resultSet( );
                         }
                         return "execute".equals( pm.getName( ) ) ? Boolean.FALSE : null;
                     } );

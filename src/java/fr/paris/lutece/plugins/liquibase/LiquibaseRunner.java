@@ -48,6 +48,12 @@ public class LiquibaseRunner implements IEarlyInitializationService
     private static final String FAIL_ON_ERROR = "liquibase.failOnError";
     private static final String SQL_SELECT_SESSION_SQL_MODE = "SELECT @@SESSION.sql_mode";
     private static final String SQL_SET_SESSION_SQL_MODE = "SET SESSION sql_mode = ?";
+    private static final String SQL_PG_CURRENT_SETTING = "SELECT current_setting(?)";
+    private static final String SQL_PG_SET_CONFIG = "SELECT set_config(?, ?, false)";
+    private static final String PG_STANDARD_STRINGS = "standard_conforming_strings";
+    private static final String PG_ESCAPE_WARNING = "escape_string_warning";
+    private static final String PG_OFF = "off";
+    private static final String SQL_PG_DRY_RUN_HEADER = "SET standard_conforming_strings = off;\nSET escape_string_warning = off;\n";
 
     @Override
     public void process()
@@ -194,6 +200,11 @@ public class LiquibaseRunner implements IEarlyInitializationService
             try (Liquibase liquibase = new Liquibase("db/changelog.xml", resourceAccessor, database);
                     SessionSqlMode sessionSqlMode = new SessionSqlMode(connection);)
             {
+                if (dryRunWriter != null && isPostgresql(connection))
+                {
+                    // the SQL of the dry run is written for the string literals of MySQL, as the run reads them (see SessionSqlMode)
+                    dryRunWriter.write(SQL_PG_DRY_RUN_HEADER);
+                }
                 DryRunOutput dryRunOutput = dryRunWriter == null ? null : new DryRunOutput(dryRunWriter);
                 runChangelogs(liquibase, database, resourceAccessor, dryRunOutput);
                 if (dryRunOutput != null)
@@ -305,15 +316,22 @@ public class LiquibaseRunner implements IEarlyInitializationService
     }
 
     /**
-     * SQL mode of the session of a connection, restored when closed
+     * SQL mode of the session of a connection, restored when closed.
+     *
+     * On PostgreSQL, the run also reads string literals like MySQL / MariaDB, in which the Lutece SQL files are written (a
+     * backslash escapes the next character : \' is a quote, \\ a backslash) : standard_conforming_strings is set to off, as the Ant
+     * initialization of the database does (init_session_postgresql.sql of build-config). Without it, a file holding \' stops the
+     * startup (syntax error) and \\ would be stored as two backslashes.
      */
     static final class SessionSqlMode implements AutoCloseable
     {
         private final Connection _connection;
         private final String _strSqlMode;
+        private final String _strStandardStrings;
+        private final String _strEscapeWarning;
 
         /**
-         * Reads the SQL mode of the session
+         * Reads the SQL mode of the session ; on PostgreSQL, sets the MySQL reading of the string literals
          *
          * @param connection
          *            the connection
@@ -322,15 +340,75 @@ public class LiquibaseRunner implements IEarlyInitializationService
         {
             _connection = connection;
             _strSqlMode = readSessionSqlMode(connection);
+            boolean bPostgresql = isPostgresql(connection);
+            _strStandardStrings = bPostgresql ? setPostgresqlSetting(connection, PG_STANDARD_STRINGS, PG_OFF) : null;
+            _strEscapeWarning = bPostgresql ? setPostgresqlSetting(connection, PG_ESCAPE_WARNING, PG_OFF) : null;
         }
 
         /**
-         * Restores the SQL mode of the session
+         * Restores the SQL mode of the session, and the PostgreSQL settings
          */
         @Override
         public void close()
         {
             restoreSessionSqlMode(_connection, _strSqlMode);
+            if (_strStandardStrings != null)
+            {
+                setPostgresqlSetting(_connection, PG_STANDARD_STRINGS, _strStandardStrings);
+            }
+            if (_strEscapeWarning != null)
+            {
+                setPostgresqlSetting(_connection, PG_ESCAPE_WARNING, _strEscapeWarning);
+            }
+        }
+    }
+
+    /**
+     * @param connection the connection
+     * @return true for a PostgreSQL connection
+     */
+    static boolean isPostgresql(Connection connection)
+    {
+        try
+        {
+            String strUrl = connection.getMetaData().getURL();
+            return strUrl != null && strUrl.startsWith("jdbc:postgresql:");
+        }
+        catch (SQLException e)
+        {
+            AppLogService.error("LiquibaseRunner could not read the URL of the connection", e);
+            return false;
+        }
+    }
+
+    /**
+     * Sets a setting of the PostgreSQL session
+     *
+     * @param connection the connection
+     * @param strName    the setting
+     * @param strValue   the new value
+     * @return the former value, or null if it cannot be set
+     */
+    static String setPostgresqlSetting(Connection connection, String strName, String strValue)
+    {
+        try (PreparedStatement read = connection.prepareStatement(SQL_PG_CURRENT_SETTING);
+                PreparedStatement set = connection.prepareStatement(SQL_PG_SET_CONFIG))
+        {
+            read.setString(1, strName);
+            String strFormer;
+            try (ResultSet resultSet = read.executeQuery())
+            {
+                strFormer = resultSet.next() ? resultSet.getString(1) : null;
+            }
+            set.setString(1, strName);
+            set.setString(2, strValue);
+            set.execute();
+            return strFormer;
+        }
+        catch (SQLException e)
+        {
+            AppLogService.error("LiquibaseRunner could not set " + strName + " on the PostgreSQL session", e);
+            return null;
         }
     }
 
