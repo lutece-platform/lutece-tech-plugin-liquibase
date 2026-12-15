@@ -1162,6 +1162,25 @@ public class SnapshotUpgradeScenariosTest
         }
     }
 
+    @Test
+    public void s35FreshInstallAtABetaHoldingTheReleaseScripts( ) throws Exception
+    {
+        Site site = snapshotSite( "s35", "Fresh install at 1.1.0-beta-01 whose war ships the 1.0.0-1.1.0 script (its column is in the create script), "
+                + "restart, then the 1.1.0 release (LUT-36018)" );
+        site.declare( "alpha", "1.1.0-beta-01" );
+        Start first = site.start( "1 fresh beta-01" );
+        Start second = site.start( "2 restart" );
+        site.declare( "alpha", "1.1.0" );
+        Start third = site.start( "3 release 1.1.0" );
+        if ( AFTER )
+        {
+            first.expect( list( CORE_CREATE + "#1", ALPHA_CREATE + "#1" ),
+                    list( CORE_UP + "#1", ALPHA_UP_LOWER + "#1", ALPHA_UP_WX + "#data", ALPHA_UP_WX + "#ddl" ) );
+            second.expect( list( ), list( ) );
+            third.expect( list( ), list( ) );
+        }
+    }
+
     // ------------------------------------------------------------------ takeover of a v7 database (real core scripts)
 
     private static final String[] CORE_V8_UPGRADES = { "sql/upgrade/update_db_lutece_core-7.9.9-8.0.0.sql", "sql/upgrade/update_db_lutece_core-8.0.0-8.0.1.sql",
