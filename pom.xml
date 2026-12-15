@@ -73,12 +73,15 @@
 			<artifactId>library-lutece-unit-testing</artifactId>
 			<scope>test</scope>
 		</dependency>
-		<!-- in-memory and file databases of the unit and scenario tests -->
+		<!-- in-memory and file databases of the unit and scenario tests.
+		     Compile scope + optional (like the lutece-test-hsql profile of lutece-global-pom):
+		     the jar must land in target/lutece/WEB-INF/lib, where the antrun SQL script loads
+		     the JDBC driver from; optional keeps it out of the sites that depend on this plugin. -->
 		<dependency>
 			<groupId>org.hsqldb</groupId>
 			<artifactId>hsqldb</artifactId>
-			<version>2.7.4</version>
-			<scope>test</scope>
+			<version>${hsqldb.version}</version>
+			<optional>true</optional>
 		</dependency>
 	</dependencies>
 
