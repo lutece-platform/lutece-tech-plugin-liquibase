@@ -1321,6 +1321,48 @@ public class SnapshotUpgradeScenariosTest
     }
 
     @Test
+    public void t6TwoStartsInMigrationMode( ) throws Exception
+    {
+        Site site = v8Site( "t6", "Takeover of a v7 database : TWO starts in migration mode (a pod restarted, a second replica), then the skill procedure "
+                + "(LUT-35940, residual case of LUT-35969)", true );
+        v7Database( site, false, false, true );
+        site.prop( "liquibase.migration.mode", "true" );
+        site.start( "0 first start in migration mode" );
+        Start again = site.start( "0b second start in migration mode (versions now stored)" );
+        if ( AFTER )
+        {
+            assertEquals( 0, coreUpgradeRows( again ), "the second start in migration mode records no core v7 -> v8 upgrade : " + again.dbclNew );
+            assertTrue( again.syncCandidates.isEmpty( ), "nothing given to the sync : " + again.syncCandidates );
+            assertEquals( null, again.datastore.get( "core.plugins.status.core.upgradesSynced" ) );
+            assertTrue( again.log( ).contains( "was recorded by a previous start in migration mode" ), "the WARN explains why nothing is recorded" );
+        }
+        takeoverProcedure( site, "migration mode" );
+    }
+
+    @Test
+    public void t7MigrationModeAgainAfterANormalStart( ) throws Exception
+    {
+        Site site = snapshotSite( "t7", "Migration mode on a V7 database at 1.1.0 (version recorded, migrationModeVersion key), a normal start, then "
+                + "migration mode again (procedure for existing databases) : the sync takes place" );
+        v7Tables( site );
+        site.prop( "liquibase.migration.mode", "true" );
+        Start first = site.start( "1 migration mode" );
+        site.prop( "liquibase.migration.mode", "false" );
+        Start second = site.start( "2 normal start" );
+        site.prop( "liquibase.migration.mode", "true" );
+        Start third = site.start( "3 migration mode again" );
+        first.expectExecuted( list( ) );
+        third.expectExecuted( list( ) );
+        if ( AFTER )
+        {
+            assertEquals( "1.1.0-SNAPSHOT", first.datastore.get( "core.plugins.status.alpha.migrationModeVersion" ) );
+            assertEquals( "", second.datastore.get( "core.plugins.status.alpha.migrationModeVersion" ), "emptied by the normal start" );
+            assertTrue( third.synced.containsAll( list( ALPHA_UP_LOWER + "#1", ALPHA_UP_WX + "#data", ALPHA_UP_WX + "#ddl" ) ), "synced : " + third.synced );
+            assertEquals( "true", third.datastore.get( "core.plugins.status.alpha.upgradesSynced" ) );
+        }
+    }
+
+    @Test
     public void t3V7DatabaseUnderPluginLiquibase1( ) throws Exception
     {
         Site site = v8Site( "t3", "v7 database brought under plugin-liquibase 1.x (DATABASECHANGELOG present, versions core 7.1.10 / alpha 1.0.0) : "

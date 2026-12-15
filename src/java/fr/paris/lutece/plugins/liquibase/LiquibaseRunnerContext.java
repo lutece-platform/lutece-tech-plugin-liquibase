@@ -123,6 +123,8 @@ public class LiquibaseRunnerContext
         bSafeRun=  propertyBoolean(LIQUIBASE_SAFE_RUN, true);
         LiquibaseRunnerContext.connection = connection;
         entries.clear();
+        components.clear();
+        blockedSyncs.clear();
         upgradeSyncs.clear();
         fullySynced.clear();
         includedFiles.clear();
@@ -169,6 +171,8 @@ public class LiquibaseRunnerContext
         bSafeRun = safeRun;
         coreCreatedByLiquibase = true;
         entries.clear();
+        components.clear();
+        blockedSyncs.clear();
         upgradeSyncs.clear();
         fullySynced.clear();
         includedFiles.clear();
@@ -197,6 +201,10 @@ public class LiquibaseRunnerContext
      
      if(!bEnabledDryRun )
       {
+          if (!isEnableMigrationMode())
+          {
+              clearMigrationModeVersions();
+          }
           AppLogService.info(" updating datastore with plugins version and theme versions");
           // the version keys last : a stop in the middle must not leave a version without its lastRunScriptType and upgradesSynced
           // keys, the component would then never be synchronized ; without its version, the next run starts it over
@@ -376,6 +384,12 @@ public class LiquibaseRunnerContext
      * <li>a stored version : the upgrade scripts whose target is lower than or equal to the lower of the stored and declared versions
      * are recorded ; upgradesSynced is set only when the stored version reaches the declared one, the scripts between them being
      * neither run nor recorded</li>
+     * <li>in migration mode, a stored version that a previous start in migration mode recorded while the component had none : no
+     * sync either. Migration mode records the declared versions without running anything ; a second start in migration mode (a pod
+     * restarted during the takeover of a v7 database, a liveness probe, a second replica) would otherwise find the declared version
+     * stored and mark the v7 -&gt; v8 upgrade scripts as executed without running them (LUT-35940). Such a version is recorded under
+     * the migrationModeVersion key too ; a version set by hand afterwards (the takeover procedure) differs from it and is
+     * synchronized as above.</li>
      * </ul>
      *
      * @param info            the SQL path info of a file of the component
@@ -385,8 +399,29 @@ public class LiquibaseRunnerContext
     {
         String key = upgradesSyncedKey(info);
         String stored = storedVersion(info);
-        if (stored == null || upgradeSyncs.containsKey(key))
+        if (stored == null)
         {
+            if (bEnableMigrationMode)
+            {
+                entries.add(new DatastoreEntry(migrationModeVersionKey(info), declaredVersion));
+            }
+            return;
+        }
+        if (upgradeSyncs.containsKey(key))
+        {
+            return;
+        }
+        if (bEnableMigrationMode && stored.equals(store.get(migrationModeVersionKey(info))))
+        {
+            if (!blockedSyncs.add(key))
+            {
+                // reported once per component
+                return;
+            }
+            AppLogService.getLogger().warn("LiquibaseRunner : the version {} of {} was recorded by a previous start in migration mode, without any "
+                    + "script run since : its update scripts are NOT recorded as executed. If the schema does hold them, set the version again or "
+                    + "empty the datastore key {} before this start", stored, info.isTheme() ? "theme " + info.getTheme() : info.getFullPluginName(),
+                    migrationModeVersionKey(info));
             return;
         }
         PluginVersion storedVersion = parseVersion(stored, info, "installed");
@@ -497,6 +532,17 @@ public class LiquibaseRunnerContext
     }
 
 
+    /** the version a start in migration mode recorded for a component that had none, see registerTakeoverSync */
+    private static String migrationModeVersionKey(SqlPathInfo info)
+    {
+        return info.isTheme() ? migrationModeVersionKey(info.getTheme(), true) : migrationModeVersionKey(info.getFullPluginName(), false);
+    }
+
+    private static String migrationModeVersionKey(String componentName, boolean isTheme)
+    {
+        return (isTheme ? "core.themes.status." : "core.plugins.status.") + componentName + ".migrationModeVersion";
+    }
+
     private static String pluginVersionKey(String pluginName)
     {
         return "core.plugins.status." + pluginName + ".version";
@@ -553,6 +599,10 @@ public class LiquibaseRunnerContext
     }
 
     private static final Set<DatastoreEntry> entries = new HashSet<>();
+    /** the migrationModeVersion keys of the components whose version this run records */
+    private static final Set<String> components = new HashSet<>();
+    /** the upgradesSynced keys of the components whose sync a migrationModeVersion key prevented in this run, reported once */
+    private static final Set<String> blockedSyncs = new HashSet<>();
 
     /** files included by the main changelog filter in this run (included, not necessarily executed) */
     private static final List<String> includedFiles = new ArrayList<>();
@@ -728,6 +778,17 @@ public class LiquibaseRunnerContext
     public static void setComponentVersion(String componentName, String version, boolean isTheme)
     {
         entries.add(new DatastoreEntry(isTheme?themeVersionKey(componentName): pluginVersionKey(componentName), version));
+        components.add(migrationModeVersionKey(componentName, isTheme));
+    }
+
+    /**
+     * Empties the migrationModeVersion keys of the components of this run, at the end of a run that is neither in migration mode nor a
+     * dry run : the key means "version recorded by a start in migration mode, and no real run since" (see registerTakeoverSync). A
+     * later start in migration mode then synchronizes the component again up to its stored version.
+     */
+    private static void clearMigrationModeVersions()
+    {
+        components.stream().filter(key -> StringUtils.isNotEmpty(store.get(key))).forEach(key -> entries.add(new DatastoreEntry(key, "")));
     }
 
 
