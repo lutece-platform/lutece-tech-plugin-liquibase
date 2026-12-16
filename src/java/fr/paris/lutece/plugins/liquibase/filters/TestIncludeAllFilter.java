@@ -54,6 +54,7 @@ public class TestIncludeAllFilter implements IncludeAllFilter
             // Treating it as new used to run create_db_* scripts (and their DROP TABLE) on populated databases.
             final String declaredVersion = info.isTheme() ? LiquibaseRunnerContext.themeDeclaredVersion(info.getTheme())
                     : PluginMeta.getPluginVersion(pluginName);
+            reportTargetAboveDeclared(changeLogPath, info, componentName, declaredVersion);
             if (LiquibaseRunnerContext.isEnableMigrationMode())
             {
                 include = false;
@@ -167,6 +168,36 @@ public class TestIncludeAllFilter implements IncludeAllFilter
     }
 
 
+
+    /**
+     * Records an upgrade script whose target version is above the version its component declares (LUT-33751), whatever the mode :
+     * reported by a WARN at the end of the run, the inclusion decision does not change.
+     *
+     * @param changeLogPath   the SQL file path
+     * @param info            its path info
+     * @param componentName   the component name
+     * @param declaredVersion the version the component declares, or null
+     */
+    private static void reportTargetAboveDeclared(String changeLogPath, SqlPathInfo info, String componentName, String declaredVersion)
+    {
+        if (declaredVersion == null || info.isCreate() || info.getDstVersion() == null)
+        {
+            return;
+        }
+        try
+        {
+            if (info.getDstVersion().compareTo(PluginVersion.of(declaredVersion)) > 0)
+            {
+                String target = info.getDstVersion().toString().replaceAll("[\\[\\] ]", "").replace(',', '.');
+                LiquibaseRunnerContext.recordAboveDeclared(changeLogPath, componentName, target, declaredVersion);
+            }
+        }
+        catch (RuntimeException e)
+        {
+            // an unparseable declared version is reported by the version checks of the run
+            AppLogService.debug("LiquibaseRunner : declared version " + declaredVersion + " of " + componentName + " not comparable", e);
+        }
+    }
 
     /**
      * Tells whether the update scripts whose target equals the installed version may be included, because that version is a

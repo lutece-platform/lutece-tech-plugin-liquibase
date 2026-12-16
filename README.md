@@ -159,6 +159,8 @@ Cautions for the takeover of a v7 database and for the procedure above :
 
 From X-SNAPSHOT to the release X : at the first startup of the release the installed version is still X-SNAPSHOT, so the scripts of X added since the last snapshot startup run once (properties set to true). Once the release is installed, no script of its version runs again.
 
+An upgrade script whose target version is above the version its component declares (for instance `update_db_blog_4.0.1-4.0.2.sql` shipped by a 4.0.1-beta-02) is a packaging fault : the inclusion decision does not change, but such a file is included at every start until the installed version reaches its target, and an unguarded changeset in it fails from the second start of a fresh install. Every start logs it by a WARN naming the file, the component, the target and the declared versions. Name an upgrade script after the release that ships it.
+
 Authoring rule : add a changeset, never edit an executed one. Once a changeset is in `DATABASECHANGELOG`, run or marked as executed, liquibase validates its checksum whenever its file is given to it, and editing its body in place stops the startup with a checksum error. To change a script of the current snapshot, append a changeset to the file or add an update file.
 
 

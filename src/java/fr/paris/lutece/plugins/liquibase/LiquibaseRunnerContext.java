@@ -132,6 +132,7 @@ public class LiquibaseRunnerContext
         syncedFiles.clear();
         refusedFiles.clear();
         refusedByComponent.clear();
+        aboveDeclared.clear();
         final String firstRunRequest = store.getProperty(SQL__FIRST_LIQUIBASE_RUN_EVER);
         liquibaseNeverRan = StringUtils.isBlank(firstRunRequest) ? !hasTable(connection, changelogTableName()) : runQuery(firstRunRequest, r -> r.getInt(1)) == 0;
         final String emptyDbRequest = store.getProperty(SQL__EMPTY_DB);
@@ -215,6 +216,7 @@ public class LiquibaseRunnerContext
         syncedFiles.clear();
         refusedFiles.clear();
         refusedByComponent.clear();
+        aboveDeclared.clear();
     }
 
     /**
@@ -675,6 +677,42 @@ public class LiquibaseRunnerContext
                         + "upgrades its create scripts hold (no upgradesSynced key) : NOT included. If they hold changes the schema lacks, see the "
                         + "procedure for existing databases in the README of plugin-liquibase. Files : {}",
                 files.size(), component, files));
+    }
+
+    /** upgrade files whose target version is above the version their component declares, with the message parts (LUT-33751) */
+    private static final Map<String, String[]> aboveDeclared = new LinkedHashMap<>();
+
+    /**
+     * Records an upgrade file whose target version is above the version its component declares : a packaging fault (the script
+     * should be named after the release that ships it), included at every start until the installed version reaches its target.
+     *
+     * @param path            the SQL file path
+     * @param componentName   the component name
+     * @param targetVersion   the target version of the upgrade file
+     * @param declaredVersion the version the component declares
+     */
+    public static void recordAboveDeclared(String path, String componentName, String targetVersion, String declaredVersion)
+    {
+        aboveDeclared.putIfAbsent(path, new String[] { componentName, targetVersion, declaredVersion });
+    }
+
+    /**
+     * Logs one WARN per upgrade file whose target version is above the version its component declares (LUT-33751). The inclusion
+     * decision does not change : on an existing database such a file is included at every start until the installed version
+     * reaches its target, and an unguarded changeset in it fails from the second start of a fresh install.
+     */
+    static void reportAboveDeclared()
+    {
+        aboveDeclared.forEach((path, p) -> AppLogService.getLogger().warn(
+                "LiquibaseRunner : upgrade script {} targets {}, above the declared version of {} ({}) : it will be included at every start "
+                        + "until the installed version reaches {}. Name an upgrade script after the release that ships it.",
+                path, p[1], p[0], p[2], p[1]));
+    }
+
+    /** @return the upgrade files of this run whose target version is above the version their component declares */
+    static List<String> aboveDeclaredFiles()
+    {
+        return Collections.unmodifiableList(new ArrayList<>(aboveDeclared.keySet()));
     }
 
     /** @return the upgrade files refused in this run because their component was never synchronized */

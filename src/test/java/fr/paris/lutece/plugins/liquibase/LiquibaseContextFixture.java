@@ -88,6 +88,12 @@ public final class LiquibaseContextFixture
         PluginMeta.getPluginsMeta().clear();
     }
 
+    /** @return the upgrade files of this run whose target version is above the version their component declares */
+    public static java.util.List<String> aboveDeclared( )
+    {
+        return LiquibaseRunnerContext.aboveDeclaredFiles( );
+    }
+
     /** @return the upgrade files refused in this run because their component was never synchronized */
     public static java.util.List<String> refused( )
     {

@@ -159,6 +159,8 @@ Mises en garde pour la reprise d'une base v7 et pour la procédure ci-dessus :
 
 De X-SNAPSHOT à la release X : au premier démarrage de la release, la version installée est encore X-SNAPSHOT, donc les scripts de X ajoutés depuis le dernier démarrage en snapshot s'exécutent une fois (propriétés à true). Une fois la release installée, aucun script de sa version ne s'exécute plus.
 
+Un script de mise à jour dont la version cible dépasse la version que déclare son composant (par exemple `update_db_blog_4.0.1-4.0.2.sql` livré par une 4.0.1-beta-02) est un défaut de packaging : la décision d'inclusion ne change pas, mais un tel fichier est inclus à chaque démarrage tant que la version installée n'atteint pas sa cible, et un changeset non gardé qu'il contient échoue dès le deuxième démarrage d'une installation neuve. Chaque démarrage le signale par un WARN qui nomme le fichier, le composant, la version cible et la version déclarée. Nommer un script de mise à jour d'après la version qui le livre.
+
 Règle d'écriture : ajouter un changeset, ne jamais modifier un changeset exécuté. Dès qu'un changeset est dans `DATABASECHANGELOG`, exécuté ou marqué exécuté, liquibase valide sa somme de contrôle chaque fois que son fichier lui est donné, et modifier son corps sur place arrête le démarrage (erreur de checksum). Pour changer un script de la snapshot en cours, ajouter un changeset au fichier ou un nouveau fichier de mise à jour.
 
 

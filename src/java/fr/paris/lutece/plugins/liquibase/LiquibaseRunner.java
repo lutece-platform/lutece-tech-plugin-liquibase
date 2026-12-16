@@ -257,6 +257,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
             liquibase.update(new Contexts());
         }
         LiquibaseRunnerContext.reportRefused();
+        LiquibaseRunnerContext.reportAboveDeclared();
         syncUpgradeScripts(database, resourceAccessor, dryRunWriter);
         // closing the context bumps plugin versions in the datastore
         // only if all went as planned

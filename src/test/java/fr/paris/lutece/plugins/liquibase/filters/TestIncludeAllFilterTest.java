@@ -394,4 +394,39 @@ public class TestIncludeAllFilterTest
         assertTrue( _filter.include( CREATE ), "a declared component is unaffected" );
         assertTrue( _syncFilter.include( UPDATE_EQUAL ) );
     }
+
+    private static final String BLOG_UPDATE = "sql/plugins/blog/upgrade/update_db_blog_4.0.1-4.0.2.sql";
+
+    @Test
+    public void freshInstallReportsAnUpgradeScriptAboveTheDeclaredVersion( )
+    {
+        // LUT-33751 : plugin-blog 4.0.1-beta-02 shipped update_db_blog_4.0.1-4.0.2.sql
+        LiquibaseContextFixture.reset( false, true, false, false, false, false );
+        PluginMeta.getPluginsMeta( ).put( "blog", "4.0.1-beta-02" );
+        assertFalse( _filter.include( BLOG_UPDATE ), "an empty database runs only create and init scripts : unchanged" );
+        assertEquals( java.util.List.of( BLOG_UPDATE ), LiquibaseContextFixture.aboveDeclared( ) );
+    }
+
+    @Test
+    public void existingDatabaseReportsAndStillIncludesAnUpgradeScriptAboveTheDeclaredVersion( )
+    {
+        LiquibaseContextFixture.reset( false, false, false, false, false, false );
+        PluginMeta.getPluginsMeta( ).put( "blog", "4.0.1-beta-02" );
+        LiquibaseContextFixture.DATASTORE.put( "core.plugins.status.blog.version", "4.0.1-beta-02" );
+        assertTrue( _filter.include( BLOG_UPDATE ), "target above the installed version : included, as before" );
+        assertEquals( java.util.List.of( BLOG_UPDATE ), LiquibaseContextFixture.aboveDeclared( ) );
+    }
+
+    @Test
+    public void upgradeScriptsUpToTheDeclaredVersionAreNotReported( )
+    {
+        existingDb( true, true, "1.1.0-SNAPSHOT" );
+        installed( ALPHA, "1.0.0", LiquibaseRunnerContext.LAST_RUN_SCRIPT_TYPE_UPDATE, true );
+        assertTrue( _filter.include( UPDATE_EQUAL ) );
+        assertFalse( _filter.include( UPDATE_LOWER ) );
+        assertFalse( _filter.include( CREATE ) );
+        assertTrue( LiquibaseContextFixture.aboveDeclared( ).isEmpty( ), "targets lower than or equal to the declared version" );
+        assertTrue( _filter.include( UPDATE_ABOVE ), "target above the installed version : included, as before" );
+        assertEquals( java.util.List.of( UPDATE_ABOVE ), LiquibaseContextFixture.aboveDeclared( ) );
+    }
 }
