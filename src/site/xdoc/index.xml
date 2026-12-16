@@ -7,235 +7,135 @@
 		<meta name="keywords" content="liquibase, sql" />
 	</head>
 	<body>
-			<!--
-            <p>
-                <img src="images/liquibase.png"
-			/>
-            </p>
-            -->
-			<section name="Introduction">
-				<p>This plugin allows for automatic execution of SQL scripts at application startup. Several modes are supported :
-					<ul>
-						<li>Creation : if the database is empty, all create and init scripts will be run.</li>
-						<li>Migration : if this plugin was not in use in the previous version, the (previously non empty) database will be configured to use the plugin.</li>
-						<li>Update : newly detected scripts will be run.</li>
-					</ul>
-				</p>
-			</section>
-			<section name="Configuration">
-				<p>
-					By default the plugin does nothing. All configurations are defined in the <code>liquibase-plugin.properties</code> file.
-				</p>
-				<subsection name="General Properties">
-					<table>
-						<tr>
-							<th>Property</th>
-							<th>Description</th>
-							<th>Default Value</th>
-						</tr>
-						<tr>
-							<td><code>liquibase.enabled.at.startup</code></td>
-							<td>Enable the plugin execution at application startup</td>
-							<td>false</td>
-						</tr>
-						<tr>
-							<td><code>liquibase.safeRun</code></td>
-							<td>Force liquibase to run without checking if existing files are managed by liquibase (false to bypass safety check)</td>
-							<td>true</td>
-						</tr>
-						<tr>
-							<td><code>liquibase.first.run.request</code></td>
-							<td>Optional SQL query to check if this is the first run, instead of looking up the DATABASECHANGELOG table in the schema of the connection</td>
-							<td></td>
-						</tr>
-						<tr>
-							<td><code>liquibase.empty.db.request</code></td>
-							<td>Optional SQL query to check if the database is empty, instead of looking up any table in the schema of the connection</td>
-							<td></td>
-						</tr>
-					</table>
-				</subsection>
-				<subsection name="Version Control">
-					<table>
-						<tr>
-							<th>Property</th>
-							<th>Description</th>
-							<th>Default Value</th>
-						</tr>
-						<tr>
-							<td><code>liquibase.accept.unstable.versions</code></td>
-							<td>Include the update scripts whose target version equals the installed unstable version (alpha, beta, rc) : liquibase then runs only the changesets missing from DATABASECHANGELOG. See Upgrade scripts of a snapshot or unstable version</td>
-							<td>false</td>
-						</tr>
-						<tr>
-							<td><code>liquibase.accept.snapshot.versions</code></td>
-							<td>Include the update scripts whose target version equals the installed snapshot version : liquibase then runs only the changesets missing from DATABASECHANGELOG. See Upgrade scripts of a snapshot or unstable version</td>
-							<td>false</td>
-						</tr>
-					</table>
-				</subsection>
-				<subsection name="Dry Run Mode">
-					<table>
-						<tr>
-							<th>Property</th>
-							<th>Description</th>
-							<th>Default Value</th>
-						</tr>
-						<tr>
-							<td><code>liquibase.dryrun</code></td>
-							<td>Enable dry run mode to output SQL script instead of applying changes to the database</td>
-							<td>false</td>
-						</tr>
-						<tr>
-							<td><code>liquibase.dryrun.output.file</code></td>
-							<td>Path to the output file for dry run SQL script</td>
-							<td>WEB-INF/plugins/liquibase/liquibase-dryrun.sql</td>
-						</tr>
-					</table>
-				</subsection>
-				<subsection name="Analytics and Logging">
-					<table>
-						<tr>
-							<th>Property</th>
-							<th>Description</th>
-							<th>Default Value</th>
-						</tr>
-						<tr>
-							<td><code>liquibase.analytics.enabled</code></td>
-							<td>Enable sending analytics to Liquibase</td>
-							<td>false</td>
-						</tr>
-						<tr>
-							<td><code>liquibase.sql.logLevel</code></td>
-							<td>Set log level for SQL output (OFF, SEVERE, WARNING, INFO, CONFIG, FINE, FINER, FINEST, ALL, DEBUG)</td>
-							<td>DEBUG</td>
-						</tr>
-					</table>
-				</subsection>
-				<subsection name="Migration Mode">
-					<table>
-						<tr>
-							<th>Property</th>
-							<th>Description</th>
-							<th>Default Value</th>
-						</tr>
-						<tr>
-							<td><code>liquibase.migration.mode</code></td>
-							<td>Enable migration mode to update plugin and theme versions in datastore without applying liquibase changesets</td>
-							<td>false</td>
-						</tr>
-					</table>
-				</subsection>
-				<subsection name="Error Handling">
-					<table>
-						<tr>
-							<th>Property</th>
-							<th>Description</th>
-							<th>Default Value</th>
-						</tr>
-						<tr>
-							<td><code>liquibase.failOnError</code></td>
-							<td>Stop on SQL error in a changeset (true) or continue with the next changesets (false)</td>
-							<td>true</td>
-						</tr>
-					</table>
-				</subsection>
-			</section>
-			
-			<section name="Script ordering : the runAfter header directive">
-				<p>
-					The scripts of the core run first (create, init and upgrade), then the other SQL files in alphabetical path order : the core upgrade scripts (sql/upgrade/) would otherwise sort after sql/plugins/, and plugin scripts would run against a core schema not yet upgraded. When a plugin needs its
-					scripts to run after those of another plugin (typically to insert rows into tables created by that
-					other plugin), the historical workaround was to ship the SQL file directly in the other plugin's
-					directory. This practice breaks version resolution : the inclusion of the file is then decided
-					against the other plugin's version, never the owner's.
-				</p>
-				<p>
-					The <code>runAfter</code> header directive replaces this practice. Declare it in the leading comment
-					block (before the first changeset) of any script of the plugin :
-				</p>
-				<pre>
+		<section name="Introduction">
+			<p>This plugin allows for automatic execution of SQL scripts at application startup. Several modes are supported :</p>
+			<ul>
+				<li>Creation : if the database is empty, all create and init scripts will be run.</li>
+				<li>Migration : if this plugin was not in use in the previous version, the (previously non empty) database will be configured to use the plugin.</li>
+				<li>Update : newly detected scripts will be run.</li>
+			</ul>
+		</section>
+		<section name="Configuration">
+			<p>By default the plugin does nothing. All configurations are defined in the <code>liquibase-plugin.properties</code> file.</p>
+			<subsection name="General Properties">
+				<table>
+					<tr><th>Property</th><th>Description</th><th>Default Value</th></tr>
+					<tr><td><code>liquibase.enabled.at.startup</code></td><td>Enable the plugin execution at application startup</td><td>false</td></tr>
+					<tr><td><code>liquibase.safeRun</code></td><td>Force liquibase to run without checking if existing files are managed by liquibase (false to bypass safety check)</td><td>true</td></tr>
+					<tr><td><code>liquibase.first.run.request</code></td><td>Optional SQL query to check if this is the first run, instead of looking up the DATABASECHANGELOG table in the schema of the connection</td><td></td></tr>
+					<tr><td><code>liquibase.empty.db.request</code></td><td>Optional SQL query to check if the database is empty, instead of looking up any table in the schema of the connection</td><td></td></tr>
+				</table>
+			</subsection>
+			<subsection name="Version Control">
+				<table>
+					<tr><th>Property</th><th>Description</th><th>Default Value</th></tr>
+					<tr><td><code>liquibase.accept.unstable.versions</code></td><td>Include the update scripts whose target version equals the installed unstable version (alpha, beta, rc) : liquibase then runs only the changesets missing from DATABASECHANGELOG. See <em>Upgrade scripts of a snapshot or unstable version</em></td><td>false</td></tr>
+					<tr><td><code>liquibase.accept.snapshot.versions</code></td><td>Include the update scripts whose target version equals the installed snapshot version : liquibase then runs only the changesets missing from DATABASECHANGELOG. See <em>Upgrade scripts of a snapshot or unstable version</em></td><td>false</td></tr>
+				</table>
+			</subsection>
+			<subsection name="Dry Run Mode">
+				<table>
+					<tr><th>Property</th><th>Description</th><th>Default Value</th></tr>
+					<tr><td><code>liquibase.dryrun</code></td><td>Enable dry run mode to output SQL script instead of applying changes to the database</td><td>false</td></tr>
+					<tr><td><code>liquibase.dryrun.output.file</code></td><td>Path to the output file for dry run SQL script</td><td>WEB-INF/plugins/liquibase/liquibase-dryrun.sql</td></tr>
+				</table>
+			</subsection>
+			<subsection name="Analytics and Logging">
+				<table>
+					<tr><th>Property</th><th>Description</th><th>Default Value</th></tr>
+					<tr><td><code>liquibase.analytics.enabled</code></td><td>Enable sending analytics to Liquibase</td><td>false</td></tr>
+					<tr><td><code>liquibase.sql.logLevel</code></td><td>Set log level for SQL output (OFF, SEVERE, WARNING, INFO, CONFIG, FINE, FINER, FINEST, ALL, DEBUG)</td><td>DEBUG</td></tr>
+				</table>
+			</subsection>
+			<subsection name="Migration Mode">
+				<table>
+					<tr><th>Property</th><th>Description</th><th>Default Value</th></tr>
+					<tr><td><code>liquibase.migration.mode</code></td><td>Enable migration mode to update plugin and theme versions in datastore without applying liquibase changesets</td><td>false</td></tr>
+				</table>
+			</subsection>
+			<subsection name="Error Handling">
+				<table>
+					<tr><th>Property</th><th>Description</th><th>Default Value</th></tr>
+					<tr><td><code>liquibase.failOnError</code></td><td>Stop on SQL error in a changeset (true) or continue with the next changesets (false)</td><td>true</td></tr>
+				</table>
+				<p>With <code>liquibase.failOnError=false</code>, <code>failOnError:false</code> is added to the declaration line of each changeset (<code>-- changeset …</code>) of the files given to liquibase, never to another line : liquibase leaves the changeset attributes out of the checksum, so a start with the option and a normal start afterwards validate the same checksums.</p>
+				<p>A changeset without any statement (only comments or liquibase directives) is left out of its file with a WARN : liquibase refuses it ("'sql' is required") and would stop the startup, even when the changeset is only marked as executed. It is never recorded in <code>DATABASECHANGELOG</code> ; a statement added to it later runs once.</p>
+				<p>A database holding only the liquibase tables (<code>DATABASECHANGELOG</code>, <code>DATABASECHANGELOGLOCK</code>, or the names set by <code>liquibase.databaseChangeLogTableName</code> / <code>liquibase.databaseChangeLogLockTableName</code>) is empty : liquibase creates them before it takes its lock, and a first startup stopped then (a second replica, a kill, a timeout) is started over by the next one.</p>
+			</subsection>
+		</section>
+		<section name="SQL dialects: the rewriting rules of build-config">
+			<p>The SQL files are written for MySQL / MariaDB. When the war holds <code>WEB-INF/classes/sql/build.properties</code> (the rules of <code>build-config</code>, pulled by <code>lutece-global-pom</code>), every file given to liquibase is rewritten for the database of the connection with these rules (<code>regexp.postgresql.*</code>, <code>regexp.hsqldb.*</code>, applied by <code>SqlRegexpHelper</code> of <code>library-sql-utils</code>), the same rules as the Ant initialization of <code>build-config</code>. Liquibase computes the checksums on the rewritten text : the checksums stored on PostgreSQL or HSQLDB are those of the rewritten files, and a rule is never changed for a text that databases have already run (the witness test <code>RewriteRulesWitnessTest</code> freezes the output of the rules on the statements they already rewrote).</p>
+			<p>On PostgreSQL, the run sets <code>standard_conforming_strings</code> and <code>escape_string_warning</code> to <code>off</code> for its session and restores them at the end : the string literals are read as by MySQL (a backslash escapes the next character), as the Ant initialization does with <code>init_session_postgresql.sql</code>. In dry run mode, the output starts with the two <code>SET</code> statements.</p>
+		</section>
+		<section name="Script ordering: the runAfter header directive">
+			<p>The scripts of the core run first (create, init and upgrade), then the other SQL files in alphabetical path order: the core upgrade scripts (<code>sql/upgrade/</code>) would otherwise sort after <code>sql/plugins/</code>, and plugin scripts would run against a core schema not yet upgraded. When a plugin needs its scripts to run after those of another plugin (typically to insert rows into tables created by that other plugin), the historical workaround was to ship the SQL file directly in the other plugin's directory. This practice breaks version resolution: the inclusion of the file is then decided against the other plugin's version, never the owner's.</p>
+			<p>The <code>runAfter</code> header directive replaces this practice. Declare it in the leading comment block (before the first changeset) of any script of the plugin:</p>
+			<pre>
 --liquibase formatted sql
 --lutece runAfter:genericattributes
 --changeset forms:init_db_generic_attributes_forms.sql
 INSERT INTO genatt_entry_type (id_type, title, ...) VALUES (1, 'Radio button', ...);
-				</pre>
-				<p>
-					All the scripts of the declaring plugin (here <code>forms</code>) are then ordered after all the
-					scripts of the target plugin (here <code>genericattributes</code>), while the files physically stay
-					in their owner's directory — so version resolution remains correct.
-				</p>
-				<ul>
-					<li>The directive is plugin-scoped : one declaration in a single file is enough for the whole plugin.</li>
-					<li>Directives chain to any depth : if A declares runAfter:B and B declares runAfter:C, the resulting order is C, then B, then A.</li>
-					<li>Invalid directives (conflicting targets inside one plugin, unknown or script-less target, self reference, involvement of core, dependency cycles) are ignored with an ERROR log and the plugin keeps its natural position.</li>
-				</ul>
-				<p>
-					The ordering rules are implemented once, in <code>library-sql-utils</code> (<code>RunAfterOrdering</code>, version 2.1.0 and later),
-					and shared with the Ant database initialization of <code>build-config</code> (target <code>all</code>, run by the
-					<code>maven-antrun-plugin</code> configuration of <code>lutece-global-pom</code>) : a database created by Ant, as on the
-					integration builds, gets the same script order as a database created by liquibase at startup. The
-					<code>specific</code> target of a manual <code>ant</code> does not apply the directive. A <code>prerun_db_*</code>
-					file is never read for a directive : declare it in an ordinary script of the plugin.
-				</p>
-			</section>
-
-			<section name="Pre-execution scripts : the reserved prerun_db file">
-				<p>
-					Some one-shot fix-ups must be visible to the version resolution of the main liquibase run, or they
-					are useless. Typical case, a plugin renamed between two releases : its SQL directory changes, so on
-					an existing site the new component has no version in the datastore — it is treated as a fresh
-					install, its update scripts are discarded, and the recorded version then jumps to the current
-					release, so the discarded updates are never applied again. A migration script cannot help as long
-					as it runs inside the main update : the inclusion decisions are already made when it executes.
-				</p>
-				<p>
-					A plugin may ship one reserved liquibase formatted SQL file per component, at a fixed path derived
-					from the component name :
-				</p>
-				<pre>
+			</pre>
+			<p>All the scripts of the declaring plugin (here <code>forms</code>) are then ordered after all the scripts of the target plugin (here <code>genericattributes</code>), while the files physically stay in their owner's directory — so version resolution remains correct.</p>
+			<ul>
+				<li>The directive is plugin-scoped: one declaration in a single file is enough for the whole plugin.</li>
+				<li>Directives chain to any depth: if A declares runAfter:B and B declares runAfter:C, the resulting order is C, then B, then A.</li>
+				<li>Invalid directives (conflicting targets inside one plugin, unknown or script-less target, self reference, involvement of core, dependency cycles) are ignored with an ERROR log and the plugin keeps its natural position.</li>
+			</ul>
+			<p>The ordering rules are implemented once, in <code>library-sql-utils</code> (<code>RunAfterOrdering</code>, version 2.1.0 and later), and shared with the Ant database initialization of <code>build-config</code> (target <code>all</code>, run by the <code>maven-antrun-plugin</code> configuration of <code>lutece-global-pom</code>): a database created by Ant, as on the integration builds, gets the same script order as a database created by liquibase at startup. The <code>specific</code> target of a manual <code>ant</code> does not apply the directive. A <code>prerun_db_*</code> file is never read for a directive: declare it in an ordinary script of the plugin.</p>
+		</section>
+		<section name="Pre-execution scripts: the reserved prerun_db file">
+			<p>Some one-shot fix-ups must be visible to the version resolution of the main liquibase run, or they are useless. Typical case, a plugin renamed between two releases: its SQL directory changes, so on an existing site the new component has no version in the datastore — it is treated as a fresh install, its update scripts are discarded, and the recorded version then jumps to the current release, so the discarded updates are never applied again. A migration script cannot help as long as it runs inside the main update: the inclusion decisions are already made when it executes.</p>
+			<p>A plugin may ship <strong>one reserved liquibase formatted SQL file per component</strong>, at a fixed path derived from the component name:</p>
+			<pre>
 sql/plugins/&lt;plugin&gt;/plugin/prerun_db_&lt;plugin&gt;.sql
 sql/plugins/&lt;plugin&gt;/modules/&lt;module&gt;/plugin/prerun_db_&lt;plugin&gt;-&lt;module&gt;.sql
-				</pre>
-				<p>
-					All <code>prerun_db_*</code> files are executed in a preliminary liquibase update, before the main
-					changelog is built and filtered, and are excluded from the main run. Since a formatted SQL file may
-					hold several changesets, this file is the component's pre-execution mini-changelog : each release
-					needing a fix-up appends a changeset to the same file. Changesets are recorded in
-					<code>DATABASECHANGELOG</code>, run once, and support preconditions and <code>validCheckSum</code>.
-				</p>
-				<ul>
-					<li>Guard every changeset with preconditions failing to MARK_RAN both onFail and onError : the file runs on every database state, including an empty one at first install.</li>
-					<li>Never modify the body of an executed changeset without declaring validCheckSum.</li>
-					<li>A fix-up already executed under another path must, when moved into the reserved file, declare its original identity with logicalFilePath on its changeset line.</li>
-					<li>Execution order between prerun_db_* files is alphabetical by path ; runAfter does not apply to the preliminary run, which is also skipped in migration mode.</li>
-					<li>The prerun script is mandatory for a rename : a renamed plugin shipped without it has no stored version under its new name and is installed as a new plugin, its create scripts included, and its update scripts up to the declared version are recorded as executed without running, so the changes they hold are never applied.</li>
-					<li>A prerun_db_* file at an unexpected location, misnamed, or owned by an undeclared component is a packaging fault, reported like an unresolved component (startup aborted when liquibase.safeRun=true).</li>
-				</ul>
-			</section>
-			<section name="Upgrade scripts of a snapshot or unstable version">
-				<p>By default an update script runs when its target version is above the version installed in the datastore (<code>core.plugins.status.&lt;plugin&gt;.version</code>, <code>core.theme.status.&lt;theme&gt;.version</code>). With <code>liquibase.accept.snapshot.versions=true</code> (resp. <code>liquibase.accept.unstable.versions=true</code>), when the installed version is a snapshot (resp. alpha, beta, rc), the update scripts whose target equals the installed version are given to liquibase as well, which runs only the changesets missing from <code>DATABASECHANGELOG</code>. A changeset or an update script added during the development of 1.1.0-SNAPSHOT thus runs once on the databases already at 1.1.0-SNAPSHOT.</p>
-				<p>This only happens when <code>DATABASECHANGELOG</code> knows which update scripts the schema already holds :</p>
-				<ul>
-					<li>the last script run for the component was an update script (<code>lastRunScriptType=update</code>) ;</li>
-					<li>or the run stored the version of the component while none was stored (fresh install, new plugin, run interrupted before storing the versions ; for the core, only when <code>DATABASECHANGELOG</code> records its create script), or the plugin takes over an existing database (first liquibase run, migration mode) whose datastore already records a version of the component, the sync then stopping at that version (and <code>upgradesSynced</code> being set only when it reaches the declared one) : the update scripts whose target is lower than or equal to the declared version are then marked as executed in <code>DATABASECHANGELOG</code> without being run (liquibase changelog sync, also written to the output in dry run mode), and the key <code>core.plugins.status.&lt;plugin&gt;.upgradesSynced</code> (<code>core.themes.status.&lt;theme&gt;.upgradesSynced</code>) is set to true. The create scripts are assumed to hold every upgrade up to the declared version : an update script they do not reflect is recorded, never applied. A database taken over without any recorded version, such as a v7 database (a v7 core records none), is not synchronized at all : the v7 → v8 upgrade scripts stay runnable when the takeover procedure sets the versions back.</li>
-				</ul>
-				<p>A database created at a snapshot version by an earlier version of this plugin has neither : the update scripts of its installed version are not given to liquibase, as before (LUT-32093 : replaying them on a schema created at that version would apply them twice). They are reported at every startup by one WARN line per component ("… update file(s) of &lt;component&gt; &lt;version&gt; target its installed version … NOT included"). Procedure for such a database, once :</p>
-				<ol>
-					<li>start normally, and read the WARN lines ;</li>
-					<li>apply by hand the changesets of the listed files that the schema lacks ;</li>
-					<li>start once with <code>liquibase.migration.mode=true</code> : every update script up to the declared versions is recorded as executed without running, and <code>upgradesSynced</code> is set. <code>upgradesSynced</code> is set only when the version the datastore records reaches the version the war declares : run this start with the war of the installed version. With a newer war, the update scripts between the two versions are neither run nor recorded, and <code>upgradesSynced</code> stays unset ;</li>
-					<li>set <code>liquibase.migration.mode</code> back to <code>false</code>.</li>
-				</ol>
-				<p>A changeset added afterwards runs once. Never run step 3 before steps 1 and 2 : the changes the schema lacks would be recorded as executed and never applied. The <code>prerun_db</code> scripts are skipped during the start in migration mode (step 1 runs them). A component of such a database whose <code>lastRunScriptType</code> is already <code>update</code> (an update script with a target above the installed version ran) gets every update script of its installed version at the next startup, including those its create script already holds : check them before deploying, or apply the procedure above first.</p>
-				<p>Cautions for the takeover of a v7 database and for the procedure above :</p>
-				<ul>
-					<li>run <strong>exactly one</strong> start in migration mode, with <strong>one</strong> replica : a second start in migration mode in a row (a pod restarted during that start, a liveness probe, a second replica) finds the stored versions equal to the declared ones, records every update script up to them as executed and sets <code>upgradesSynced</code> ; the core v7 → v8 scripts are then skipped at the next step. Disable the liveness restarts and scale to one replica during that start ;</li>
-					<li>in migration mode, a stored version that <code>PluginVersion</code> cannot parse (e.g. <code>4.0.2-beta-03-SNAPSHOT</code>) stops the start with the message naming the component and the version ;</li>
-					<li>the core is synchronized without stored version only when <code>DATABASECHANGELOG</code> records its create script (<code>create_db_lutece_core.sql</code>). A plugin without stored version on a database where liquibase already ran still takes the new plugin path : its create scripts are included and its update scripts are recorded as executed up to the declared version. That is why the takeover procedure stores the versions of the plugins first.</li>
-				</ul>
-				<p>From X-SNAPSHOT to the release X : at the first startup of the release the installed version is still X-SNAPSHOT, so the scripts of X added since the last snapshot startup run once (properties set to true). Once the release is installed, no script of its version runs again.</p>
-				<p>Authoring rule : add a changeset, never edit an executed one. Once a changeset is in <code>DATABASECHANGELOG</code>, run or marked as executed, liquibase validates its checksum whenever its file is given to it, and editing its body in place stops the startup with a checksum error. To change a script of the current snapshot, append a changeset to the file or add an update file.</p>
-			</section>
+			</pre>
+			<p>All <code>prerun_db_*</code> files are executed in a preliminary liquibase update, before the main changelog is built and filtered, and are excluded from the main run. Since a formatted SQL file may hold several changesets, this file is the component's pre-execution mini-changelog: each release needing a fix-up appends a changeset to the same file. Changesets are recorded in <code>DATABASECHANGELOG</code>, run once, and support preconditions and <code>validCheckSum</code>.</p>
+			<p>Example — after the rename of a plugin from <code>oldname</code> to <code>newname</code>, <code>sql/plugins/newname/plugin/prerun_db_newname.sql</code>:</p>
+			<pre>
+-- liquibase formatted sql
+-- changeset newname:prerun-rename-oldname
+-- preconditions onFail:MARK_RAN onError:MARK_RAN
+-- precondition-sql-check expectedResult:1 SELECT COUNT(DISTINCT 1) FROM DATABASECHANGELOG WHERE FILENAME LIKE 'sql/plugins/oldname/%'
+UPDATE core_datastore SET entity_key = REPLACE(entity_key,'core.plugins.status.oldname.','core.plugins.status.newname.') WHERE entity_key LIKE '%core.plugins.status.oldname.%';
+UPDATE DATABASECHANGELOG SET FILENAME = REPLACE(FILENAME,'oldname','newname') WHERE FILENAME LIKE 'sql/plugins/oldname/%';
+			</pre>
+			<p>The <code>DATABASECHANGELOG</code> rewrite replaces the plugin name in the file names too (<code>create_db_oldname.sql</code>, <code>update_db_oldname-…</code>): a row keeping the former file name does not match the new script, which then runs again, for instance an update script of the installed snapshot version. The prerun script is mandatory for a rename : a renamed plugin shipped without it has no stored version under its new name and is installed as a new plugin, its create scripts included, and its update scripts up to the declared version are recorded as executed without running, so the changes they hold are never applied.</p>
+			<p>The installed version then survives the rename: the main run sees it and includes the proper upgrade scripts, and the already-executed changesets keep their identity under the new paths.</p>
+			<p>Authoring rules:</p>
+			<ul>
+				<li>Guard every changeset with preconditions failing to <code>MARK_RAN</code> both <code>onFail</code> and <code>onError</code>: the file runs on every database state, including an empty one at first install, where the precondition query itself may fail.</li>
+				<li>Never modify the body of an executed changeset without declaring <code>validCheckSum:</code>.</li>
+				<li>A fix-up already executed under another path on existing sites must, when moved into the reserved file, declare its original identity with <code>logicalFilePath:</code> on its changeset line.</li>
+				<li>Execution order between <code>prerun_db_*</code> files is alphabetical by path; <code>runAfter</code> does not apply to the preliminary run, which is also skipped in migration mode.</li>
+				<li>A <code>prerun_db_*</code> file at an unexpected location, misnamed, or owned by an undeclared component is a packaging fault, reported like an unresolved component (startup aborted when <code>liquibase.safeRun=true</code>).</li>
+			</ul>
+		</section>
+		<section name="Upgrade scripts of a snapshot or unstable version">
+			<p>By default an update script runs when its target version is above the version installed in the datastore (<code>core.plugins.status.&lt;plugin&gt;.version</code>, <code>core.theme.status.&lt;theme&gt;.version</code>). With <code>liquibase.accept.snapshot.versions=true</code> (resp. <code>liquibase.accept.unstable.versions=true</code>), when the installed version is a snapshot (resp. alpha, beta, rc), the update scripts whose target equals the installed version are given to liquibase as well, which runs only the changesets missing from <code>DATABASECHANGELOG</code>. A changeset or an update script added during the development of 1.1.0-SNAPSHOT thus runs once on the databases already at 1.1.0-SNAPSHOT.</p>
+			<p>This only happens when <code>DATABASECHANGELOG</code> knows which update scripts the schema already holds :</p>
+			<ul>
+				<li>the last script run for the component was an update script (<code>lastRunScriptType=update</code>) ;</li>
+				<li>or the run stored the version of the component while none was stored (fresh install, new plugin, run interrupted before storing the versions ; for the core, only when <code>DATABASECHANGELOG</code> records its create script), or the plugin takes over an existing database (first liquibase run, migration mode) whose datastore already records a version of the component, the sync then stopping at that version (and <code>upgradesSynced</code> being set only when it reaches the declared one) : the update scripts whose target is lower than or equal to the declared version are then marked as executed in <code>DATABASECHANGELOG</code> without being run (liquibase changelog sync, also written to the output in dry run mode), and the key <code>core.plugins.status.&lt;plugin&gt;.upgradesSynced</code> (<code>core.themes.status.&lt;theme&gt;.upgradesSynced</code>) is set to true. The create scripts are assumed to hold every upgrade up to the declared version : an update script they do not reflect is recorded, never applied. A database taken over without any recorded version, such as a v7 database (a v7 core records none), is not synchronized at all : the v7 → v8 upgrade scripts stay runnable when the takeover procedure sets the versions back.</li>
+			</ul>
+			<p>A database created at a snapshot version by an earlier version of this plugin has neither : the update scripts of its installed version are not given to liquibase, as before (LUT-32093 : replaying them on a schema created at that version would apply them twice). They are reported at every startup by one WARN line per component ("… update file(s) of &lt;component&gt; &lt;version&gt; target its installed version … NOT included"). Procedure for such a database, once :</p>
+			<ol>
+				<li>start normally, and read the WARN lines ;</li>
+				<li>apply by hand the changesets of the listed files that the schema lacks ;</li>
+				<li>start once with <code>liquibase.migration.mode=true</code> : every update script up to the declared versions is recorded as executed without running, and <code>upgradesSynced</code> is set. <code>upgradesSynced</code> is set only when the version the datastore records reaches the version the war declares : run this start with the war of the installed version. With a newer war, the update scripts between the two versions are neither run nor recorded, and <code>upgradesSynced</code> stays unset ;</li>
+				<li>set <code>liquibase.migration.mode</code> back to <code>false</code>.</li>
+			</ol>
+			<p>A changeset added afterwards runs once. Never run step 3 before steps 1 and 2 : the changes the schema lacks would be recorded as executed and never applied. The <code>prerun_db</code> scripts are skipped during the start in migration mode (step 1 runs them). A component of such a database whose <code>lastRunScriptType</code> is already <code>update</code> (an update script with a target above the installed version ran) gets every update script of its installed version at the next startup, including those its create script already holds : check them before deploying, or apply the procedure above first.</p>
+			<p>Cautions for the takeover of a v7 database and for the procedure above :</p>
+			<ul>
+				<li>MySQL / MariaDB : the Ant initialization of Lutece 7 (<code>init_session_mysql.sql</code> of build-config 2.x : <code>SET default_storage_engine = MyISAM</code>) created every table with the MyISAM engine. The v8 upgrade scripts fail on them : a new InnoDB table cannot reference a MyISAM table (errno 150, <code>Foreign key constraint is incorrectly formed</code>), a unique key longer than 1000 bytes is refused. Before the first v8 start (step 0, application stopped, database backed up), convert them : the statements are listed by <code>SELECT CONCAT('ALTER TABLE ', table_name, ' ENGINE=InnoDB;') FROM information_schema.tables WHERE table_schema = DATABASE() AND engine = 'MyISAM' AND table_type = 'BASE TABLE'</code> (each one rewrites its table : count the time on a large database ; a table refused by InnoDB, such as an AUTO_INCREMENT column that is not the first column of a key, is fixed by hand first). A takeover start (first liquibase run, migration mode) logs a WARN with the number of MyISAM tables left ;</li>
+				<li>the starts in migration mode are safe, a single one as several in a row (a pod restarted during that start, a liveness probe, a second replica) : the filter reads the stored version of a component on each call, so the versions a start in migration mode records are seen again within that same start, and by the next one. A start in migration mode that records the version of a component which had none also records it under <code>core.plugins.status.&lt;plugin&gt;.migrationModeVersion</code> (<code>core.themes.status.&lt;theme&gt;.…</code> for a theme), and a start in migration mode does not synchronize a component whose stored version is still that one (without this guard, as in 2.0.3-beta-01, a single start in migration mode marked every upgrade script as executed, the core v7 → v8 ones included). The core v7 → v8 scripts thus stay runnable at the next step. A version set by hand afterwards (step takeover-1) differs from it and is synchronized up to the stored version as before ;</li>
+				<li>in migration mode, a stored version that <code>PluginVersion</code> cannot parse (e.g. <code>4.0.2-beta-03-SNAPSHOT</code>) stops the start with the message naming the component and the version ;</li>
+				<li>the core is synchronized without stored version only when <code>DATABASECHANGELOG</code> records its create script (<code>create_db_lutece_core.sql</code>). A plugin without stored version on a database where liquibase already ran still takes the new plugin path : its create scripts are included and its update scripts are recorded as executed up to the declared version. That is why the takeover procedure stores the versions of the plugins first.</li>
+			</ul>
+			<p>From X-SNAPSHOT to the release X : at the first startup of the release the installed version is still X-SNAPSHOT, so the scripts of X added since the last snapshot startup run once (properties set to true). Once the release is installed, no script of its version runs again.</p>
+			<p>Authoring rule : add a changeset, never edit an executed one. Once a changeset is in <code>DATABASECHANGELOG</code>, run or marked as executed, liquibase validates its checksum whenever its file is given to it, and editing its body in place stops the startup with a checksum error. To change a script of the current snapshot, append a changeset to the file or add an update file.</p>
+		</section>
 	</body>
 </document>
