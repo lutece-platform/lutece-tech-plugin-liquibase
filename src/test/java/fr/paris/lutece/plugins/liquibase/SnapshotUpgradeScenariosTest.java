@@ -1494,6 +1494,91 @@ public class SnapshotUpgradeScenariosTest
                 "sql/plugins/genericattributes/upgrade/update_db_genericattributes-3.1.0-3.2.0.sql" );
     }
 
+    /**
+     * The scripts of a component at a git revision of its real clone.
+     */
+    private static Map<String, String> gitScripts( Path repository, String revision, String sqlDir ) throws Exception
+    {
+        Map<String, String> scripts = new TreeMap<>( );
+        for ( String path : git( repository, "ls-tree", "-r", "--name-only", revision, "src/" + sqlDir ).split( "\n" ) )
+        {
+            if ( !path.isBlank( ) )
+            {
+                scripts.put( path.substring( "src/".length( ) ), git( repository, "show", revision + ":" + path ) );
+            }
+        }
+        return scripts;
+    }
+
+    private static String git( Path repository, String... args ) throws Exception
+    {
+        List<String> command = new ArrayList<>( list( "git", "-C", repository.toString( ) ) );
+        command.addAll( list( args ) );
+        Process process = new ProcessBuilder( command ).redirectErrorStream( true ).start( );
+        String out = new String( process.getInputStream( ).readAllBytes( ), StandardCharsets.UTF_8 );
+        assertTrue( process.waitFor( ) == 0, String.join( " ", command ) + " : " + out );
+        return out;
+    }
+
+    /**
+     * LUT-36018 with the real scripts of module-workflow-formstopdf: a database installed at 2.0.2-beta-04 by a plugin-liquibase
+     * older than 2.0.3 (only update_db_workflow-formspdf-2.0.2-2.0.3.sql recorded, the columns created by the create script),
+     * then the scripts of develop. Variant before: the scripts of 2.0.2-beta-04 again, at the 2.0.2 release (the second start of
+     * the ticket, "Duplicate column name 'is_replace_empty_response'").
+     */
+    @Test
+    public void s36RealFormstopdfColumnsOfTheCreateScript( ) throws Exception
+    {
+        Path repository = REAL.resolve( "bom-scopes/lutece-wf-module-workflow-formstopdf" );
+        Path core = REAL.resolve( "lutece-core/src/sql/create_db_lutece_core.sql" );
+        org.junit.jupiter.api.Assumptions.assumeTrue( Files.isDirectory( repository.resolve( ".git" ) ) && Files.exists( core ), "real clones not available" );
+        String sqlDir = "sql/plugins/workflow/modules/formstopdf";
+        Site site = new Site( "s36", "LUT-36018 real scripts of workflow-formstopdf : installed at 2.0.2-beta-04 before plugin-liquibase 2.0.3, then "
+                + ( AFTER ? "develop" : "2.0.2 with the beta-04 scripts" ) );
+        site.declare( "core", "8.1.0-SNAPSHOT" );
+        site.copy( core, CORE_CREATE );
+        try ( InputStream in = getClass( ).getClassLoader( ).getResourceAsStream( "lqtest/build.properties" ) )
+        {
+            site.file( "sql/build.properties", new String( in.readAllBytes( ), StandardCharsets.UTF_8 ) );
+        }
+        Map<String, String> beta = gitScripts( repository, "module-workflow-formstopdf-2.0.2-beta-04", sqlDir );
+        site.declare( "workflow-formstopdf", "2.0.2-beta-04" );
+        for ( Map.Entry<String, String> script : beta.entrySet( ) )
+        {
+            site.file( script.getKey( ), script.getValue( ) );
+        }
+        Start first = site.start( "1 fresh 2.0.2-beta-04" );
+        site.sql( "DELETE FROM DATABASECHANGELOG WHERE FILENAME LIKE '" + sqlDir + "/upgrade/%' AND FILENAME NOT LIKE '%-2.0.2-2.0.3.sql'",
+                "DELETE FROM core_datastore WHERE entity_key LIKE '%.upgradesSynced'",
+                "UPDATE core_datastore SET entity_value = 'update' WHERE entity_key = 'core.plugins.status.workflow-formstopdf.lastRunScriptType'" );
+        site.note( "database of the ticket : only the 2.0.2-2.0.3 upgrade recorded, columns created by create rev1/rev2, lastRunScriptType=update" );
+        Map<String, String> next = AFTER ? gitScripts( repository, "origin/develop", sqlDir ) : beta;
+        for ( String path : beta.keySet( ) )
+        {
+            site.delete( path );
+        }
+        for ( Map.Entry<String, String> script : next.entrySet( ) )
+        {
+            site.file( script.getKey( ), script.getValue( ) );
+        }
+        site.declare( "workflow-formstopdf", AFTER ? "2.1.0-SNAPSHOT" : "2.0.2" );
+        Start second = site.start( AFTER ? "2 develop" : "2 release 2.0.2, beta-04 scripts" );
+        Start third = site.start( "3 restart" );
+        assertTrue( first.error == null, "install : " + first.error );
+        if ( "mariadb".equals( DB ) )
+        {
+            if ( AFTER )
+            {
+                assertTrue( second.error == null, "the upgrades skip the columns of the create script : " + second.error );
+                assertTrue( third.error == null && third.dbclNew.isEmpty( ), "restart : " + third.error + " " + third.dbclNew );
+            }
+            else
+            {
+                assertTrue( second.error != null && second.error.contains( "is_replace_empty_response" ), "the ticket : " + second.error );
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ site builders
 
     private Site snapshotSite( String name, String title ) throws Exception
