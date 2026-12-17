@@ -1434,6 +1434,173 @@ public class SnapshotUpgradeScenariosTest
         }
     }
 
+    // ------------------------------------------------------------------ MyISAM tables of a v7 database (LUT-36055, MariaDB / MySQL only)
+
+    private static final String SQL_MYISAM_COUNT = "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() "
+            + "AND table_type = 'BASE TABLE' AND engine = 'MyISAM'";
+
+    /** converts every base table of the scenario database to an engine, as the Lutece 7 Ant initialization (MyISAM) or the DBA (InnoDB) */
+    private static void allTablesTo( Site site, String engine ) throws SQLException
+    {
+        List<String> statements;
+        try ( Connection connection = site._db.connect( ) )
+        {
+            statements = queryList( connection, "SELECT CONCAT('ALTER TABLE `', table_name, '` ENGINE=" + engine + ";') FROM information_schema.tables "
+                    + "WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND engine <> '" + engine + "'", r -> r.getString( 1 ) );
+        }
+        List<String> refused = new ArrayList<>( );
+        for ( String statement : statements )
+        {
+            try
+            {
+                site.sql( statement.substring( 0, statement.length( ) - 1 ) );
+            }
+            catch( SQLException e )
+            {
+                // utf8mb4 keys over the 1000 bytes of MyISAM : the v7 tables were utf8 (3 bytes), they stay InnoDB here
+                refused.add( statement.substring( statement.indexOf( '`' ) + 1, statement.lastIndexOf( '`' ) ) );
+            }
+        }
+        site.note( ( statements.size( ) - refused.size( ) ) + " table(s) converted to " + engine
+                + ( refused.isEmpty( ) ? "" : ", refused (key too long) : " + String.join( ", ", refused ) ) );
+    }
+
+    private static int myisamTables( Site site ) throws SQLException
+    {
+        try ( Connection connection = site._db.connect( ) )
+        {
+            return Integer.parseInt( queryList( connection, SQL_MYISAM_COUNT, r -> r.getString( 1 ) ).get( 0 ) );
+        }
+    }
+
+    private static boolean liquibaseTables( Site site ) throws SQLException
+    {
+        try ( Connection connection = site._db.connect( ) )
+        {
+            return LiquibaseRunnerContext.hasTable( connection, "DATABASECHANGELOG" ) || LiquibaseRunnerContext.hasTable( connection, "DATABASECHANGELOGLOCK" );
+        }
+    }
+
+    private static String datastoreDump( Site site ) throws SQLException
+    {
+        try ( Connection connection = site._db.connect( ) )
+        {
+            return String.join( "\n", queryList( connection, "SELECT entity_key, entity_value FROM core_datastore ORDER BY entity_key",
+                    r -> r.getString( 1 ) + "=" + r.getString( 2 ) ) );
+        }
+    }
+
+    @Test
+    public void m1TakeoverOfAV7MyIsamDatabaseStopsBeforeAnyWrite( ) throws Exception
+    {
+        org.junit.jupiter.api.Assumptions.assumeTrue( "mariadb".equals( DB ), "MariaDB / MySQL only" );
+        Site site = v8Site( "m1", "Takeover of a v7 database whose tables are MyISAM (Lutece 7 Ant initialization) : the first v8 start stops before "
+                + "any write, a restart stops again (LUT-36055)", true );
+        v7Database( site, false, false, true );
+        allTablesTo( site, "MyISAM" );
+        int myisam = myisamTables( site );
+        assertTrue( myisam > 0, "the v7 database holds MyISAM tables" );
+        String datastore = datastoreDump( site );
+        Start first = site.start( "1 first v8 start" );
+        Start second = site.start( "2 restart" );
+        if ( AFTER )
+        {
+            for ( Start start : List.of( first, second ) )
+            {
+                assertTrue( start.error != null && start.error.contains( myisam + " MyISAM table(s)" ), start.label + " stops : " + start.error );
+                assertTrue( start.error.contains( "ENGINE=InnoDB" ) && start.error.contains( "step 0" ) && start.error.contains( "backed up" ),
+                        start.error );
+                start.expectExecuted( list( ) );
+                assertTrue( start.dbclNew.isEmpty( ), start.label + " : " + start.dbclNew );
+            }
+            assertFalse( liquibaseTables( site ), "neither DATABASECHANGELOG nor DATABASECHANGELOGLOCK created" );
+            assertEquals( myisam, myisamTables( site ), "no table converted" );
+            assertEquals( datastore, datastoreDump( site ), "datastore untouched" );
+            assertEquals( list( "id", "label", "c0" ), second.columns( "alpha_t" ), "alpha_t untouched" );
+        }
+    }
+
+    @Test
+    public void m2TakeoverOfAV7MyIsamDatabaseAccepted( ) throws Exception
+    {
+        org.junit.jupiter.api.Assumptions.assumeTrue( "mariadb".equals( DB ), "MariaDB / MySQL only" );
+        Site site = v8Site( "m2", "Same with liquibase.accept.myisam.tables=true : WARN and the start goes on ; the core upgrades then meet the MyISAM "
+                + "tables (result recorded, not asserted)", true );
+        v7Database( site, false, false, true );
+        allTablesTo( site, "MyISAM" );
+        site.prop( "liquibase.accept.myisam.tables", "true" );
+        Start first = site.start( "1 first v8 start (accept.myisam.tables)" );
+        setVersion( site, "core", "7.1.10" );
+        setVersion( site, "alpha", "999.0.0" );
+        site.note( "takeover-1 : core back to 7.1.10, alpha 999.0.0" );
+        Start step4 = site.start( "4 core upgrades (accept.myisam.tables)" );
+        site.note( "step 4 on MyISAM tables : " + ( step4.error == null ? "ok" : "failed : " + step4.error ) );
+        if ( AFTER )
+        {
+            assertTrue( first.error == null, "the start goes on : " + first.error );
+            assertTrue( first.log( ).contains( "WARN" ) && first.log( ).contains( "liquibase.accept.myisam.tables=true" )
+                    && first.log( ).contains( "only moves the failure" ), "WARN" );
+            // DATABASECHANGELOG exists now : no longer a takeover, the MyISAM tables get the WARN of a site already on v8
+            assertTrue( step4.log( ).contains( "WARN" ) && step4.log( ).contains( "MyISAM table(s)" ), "WARN at the next start" );
+        }
+    }
+
+    @Test
+    public void m3TakeoverAfterTheConversionToInnoDb( ) throws Exception
+    {
+        org.junit.jupiter.api.Assumptions.assumeTrue( "mariadb".equals( DB ), "MariaDB / MySQL only" );
+        Site site = v8Site( "m3", "v7 MyISAM database : the first start stops, the DBA converts the tables with the statements of the message, "
+                + "then the skill procedure goes through", true );
+        v7Database( site, false, false, true );
+        allTablesTo( site, "MyISAM" );
+        Start stopped = site.start( "0 first v8 start, stopped" );
+        allTablesTo( site, "InnoDB" );
+        if ( AFTER )
+        {
+            assertTrue( stopped.error != null && stopped.error.contains( "MyISAM" ), "stopped : " + stopped.error );
+        }
+        takeoverProcedure( site, null );
+    }
+
+    @Test
+    public void m4MigratedV8SiteWithAMyIsamTable( ) throws Exception
+    {
+        org.junit.jupiter.api.Assumptions.assumeTrue( "mariadb".equals( DB ), "MariaDB / MySQL only" );
+        Site site = snapshotSite( "m4", "Site already on v8 (liquibase ran) with one MyISAM table left : WARN, normal start" );
+        Start install = site.start( "1 install" );
+        site.sql( "ALTER TABLE alpha_t ENGINE=MyISAM" );
+        site.note( "alpha_t converted to MyISAM" );
+        Start restart = site.start( "2 restart" );
+        if ( AFTER )
+        {
+            assertTrue( install.error == null, install.error );
+            restart.expect( list( ), list( ) );
+            assertTrue( restart.log( ).contains( "WARN" ) && restart.log( ).contains( "1 MyISAM table(s) (alpha_t)" ), "WARN" );
+        }
+    }
+
+    @Test
+    public void m5EmptyDatabaseOnAMyIsamServer( ) throws Exception
+    {
+        org.junit.jupiter.api.Assumptions.assumeTrue( "mariadb".equals( DB ), "MariaDB / MySQL only" );
+        Site site = snapshotSite( "m5", "Fresh install on a server whose default storage engine is MyISAM : WARN (the install then fails on a long key)" );
+        site.sql( "SET GLOBAL default_storage_engine = MyISAM" );
+        Start install;
+        try
+        {
+            install = site.start( "1 install (default_storage_engine=MyISAM)" );
+        }
+        finally
+        {
+            site.sql( "SET GLOBAL default_storage_engine = InnoDB" );
+        }
+        if ( AFTER )
+        {
+            // the WARN comes first ; the install then fails on the first utf8mb4 key over the 1000 bytes of MyISAM
+            assertTrue( install.log( ).contains( "default storage engine of the server is MyISAM" ), "WARN" );
+        }
+    }
+
     private static final Path REAL = Paths.get( System.getProperty( "lqtest.real.root", System.getProperty( "user.home" ) + "/lutece/workspace-plugins/correction-c4" ) );
 
     /**

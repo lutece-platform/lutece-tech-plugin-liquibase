@@ -68,7 +68,17 @@ public class LiquibaseRunnerContext
 
     /** whether DATABASECHANGELOG records a create script of the core : the core was created by liquibase, not taken over */
     private static boolean coreCreatedByLiquibase;
-    private static final String SQL_MYISAM_TABLES = "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND engine = 'MyISAM' AND table_type = 'BASE TABLE'";
+    /** every MyISAM base table of the schema of the connection, whatever its prefix */
+    private static final String SQL_MYISAM_TABLES = "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() "
+            + "AND table_type = 'BASE TABLE' AND engine = 'MyISAM' ORDER BY table_name";
+    /** the query that lists the conversion statements, given in the messages */
+    static final String SQL_MYISAM_CONVERSION = "SELECT CONCAT('ALTER TABLE `', table_name, '` ENGINE=InnoDB;') FROM information_schema.tables "
+            + "WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND engine = 'MyISAM'";
+    private static final String SQL_DEFAULT_STORAGE_ENGINE = "SELECT @@default_storage_engine";
+    private static final String MYISAM = "MyISAM";
+    private static final int MYISAM_TABLES_SHOWN = 10;
+    /** true : a takeover start goes on with MyISAM tables, with a WARN, instead of stopping */
+    static final String LIQUIBASE_ACCEPT_MYISAM_TABLES = "liquibase.accept.myisam.tables";
     private static final String SQL_CORE_CREATED = "SELECT COUNT(*) FROM %s WHERE FILENAME LIKE '%%create_db_lutece_core.sql'";
     private static boolean liquibaseNeverRan, emptyDb, bAcceptSnapshotVersion, bAcceptUnstableVersion, bEnabledDryRun,bEnableMigrationMode,bSafeRun;
     public static boolean isEmptyDb()
@@ -143,40 +153,118 @@ public class LiquibaseRunnerContext
         coreCreatedByLiquibase = !liquibaseNeverRan && coreCreateRecorded();
         AppLogService.info("LiquibaseRunnerContext liquibaseNeverRan : {} , emptyDb : {} , coreCreatedByLiquibase : {}", liquibaseNeverRan, emptyDb,
                 coreCreatedByLiquibase);
-        if (!emptyDb && (liquibaseNeverRan || bEnableMigrationMode))
+        if (isMysqlOrMariadb(connection))
         {
-            warnMyIsamTables(connection);
+            if (emptyDb)
+            {
+                warnMyIsamDefaultEngine(connection);
+            }
+            else
+            {
+                checkMyIsamTables(connection, liquibaseNeverRan || bEnableMigrationMode, propertyBoolean(LIQUIBASE_ACCEPT_MYISAM_TABLES, false));
+            }
         }
     }
 
     /**
-     * On MySQL / MariaDB, warns when the database taken over holds MyISAM tables : the Ant initialization of Lutece 7
-     * (init_session_mysql.sql of build-config 2.x) created every table with the MyISAM engine. The v8 upgrade scripts then fail on
-     * them : a new InnoDB table cannot reference a MyISAM table (errno 150, Foreign key constraint is incorrectly formed), a unique key
-     * longer than 1000 bytes is refused. They are converted to InnoDB before the takeover (see the README).
-     *
      * @param connection the connection
+     * @return true for a MySQL or MariaDB connection
      */
-    private static void warnMyIsamTables(Connection connection)
+    static boolean isMysqlOrMariadb(Connection connection)
     {
         try
         {
             String url = connection.getMetaData().getURL();
-            if (url == null || !(url.startsWith("jdbc:mysql:") || url.startsWith("jdbc:mariadb:")))
+            return url != null && (url.startsWith("jdbc:mysql:") || url.startsWith("jdbc:mariadb:"));
+        }
+        catch (SQLException e)
+        {
+            AppLogService.error("LiquibaseRunner could not read the URL of the connection", e);
+            return false;
+        }
+    }
+
+    /**
+     * Checks the MyISAM tables of a MySQL / MariaDB database (LUT-36055) : the Ant initialization of Lutece 7 (init_session_mysql.sql of
+     * build-config 2.x) created every table with the MyISAM engine. The v8 upgrade scripts then fail on them : a new InnoDB table cannot
+     * reference a MyISAM table (errno 150, Foreign key constraint is incorrectly formed), a unique key longer than 1000 bytes is refused.
+     *
+     * On a takeover start (first liquibase run, migration mode), a MyISAM base table in the schema of the connection stops the startup :
+     * this method is called by {@link #init(Connection)}, before liquibase writes anything (no DATABASECHANGELOG, no lock table, no
+     * datastore key), and its exception goes the way of a failed changeset. Nothing is written, so a restart stops again until the tables
+     * are converted. With liquibase.accept.myisam.tables=true, it only warns and the startup goes on. Outside a takeover (site already on
+     * v8), it only warns.
+     *
+     * @param connection the connection
+     * @param takeover   whether this start takes over the database (first liquibase run, migration mode)
+     * @param accept     liquibase.accept.myisam.tables
+     * @throws IllegalStateException on a takeover start, when the schema holds a MyISAM table and the property is false
+     */
+    static void checkMyIsamTables(Connection connection, boolean takeover, boolean accept)
+    {
+        List<String> tables = new ArrayList<>();
+        try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery(SQL_MYISAM_TABLES))
+        {
+            while (result.next())
             {
-                return;
-            }
-            Integer count = runQuery(SQL_MYISAM_TABLES, r -> r.getInt(1));
-            if (count != null && count > 0)
-            {
-                AppLogService.getLogger().warn("LiquibaseRunner : the database taken over holds {} MyISAM table(s) (Lutece 7 Ant initialization) : "
-                        + "the v8 upgrade scripts that add a foreign key or a long unique key to them will fail. Stop, back up the database, convert "
-                        + "them to InnoDB (ALTER TABLE <table> ENGINE=InnoDB, step 0 of the takeover in the README), then start again", count);
+                tables.add(result.getString(1));
             }
         }
         catch (SQLException e)
         {
-            AppLogService.error("LiquibaseRunner could not count the MyISAM tables", e);
+            AppLogService.error("LiquibaseRunner could not list the MyISAM tables", e);
+            return;
+        }
+        if (tables.isEmpty())
+        {
+            return;
+        }
+        String shown = String.join(", ", tables.subList(0, Math.min(MYISAM_TABLES_SHOWN, tables.size())))
+                + (tables.size() > MYISAM_TABLES_SHOWN ? ", ..." : "");
+        if (!takeover)
+        {
+            AppLogService.getLogger().warn("LiquibaseRunner : the database holds {} MyISAM table(s) ({}) : an upgrade script that adds a foreign key "
+                    + "or a long unique key to one of them will fail. Convert them to InnoDB at the next maintenance (database backed up, application "
+                    + "stopped) : the statements are listed by {}", tables.size(), shown, SQL_MYISAM_CONVERSION);
+            return;
+        }
+        if (accept)
+        {
+            AppLogService.getLogger().warn("LiquibaseRunner : {}=true : the takeover goes on with {} MyISAM table(s) ({}). This does not make the "
+                    + "takeover possible, it only moves the failure : an upgrade script that adds a foreign key or a long unique key to one of them "
+                    + "will fail. Convert them to InnoDB (step 0 of the takeover in the README of plugin-liquibase), the statements are listed by {}",
+                    LIQUIBASE_ACCEPT_MYISAM_TABLES, tables.size(), shown, SQL_MYISAM_CONVERSION);
+            return;
+        }
+        throw new IllegalStateException("LiquibaseRunner : startup stopped before any change to the database : the database taken over holds "
+                + tables.size() + " MyISAM table(s) (" + shown + "), created by the Lutece 7 Ant initialization. The v8 upgrade scripts that add a "
+                + "foreign key or a long unique key to them would fail halfway. Database backed up, application stopped, convert them to InnoDB "
+                + "(step 0 of the takeover in the README of plugin-liquibase) : the statements are listed by " + SQL_MYISAM_CONVERSION
+                + " . The conversion itself may fail on a table (old FULLTEXT index, key too long, AUTO_INCREMENT column not first in a key) : "
+                + "the DBA fixes it by hand. Then start again. Nothing is converted automatically. " + LIQUIBASE_ACCEPT_MYISAM_TABLES
+                + "=true only lets the startup go on with a WARN, the failure then comes later");
+    }
+
+    /**
+     * On an empty MySQL / MariaDB database, warns when the default storage engine is MyISAM (LUT-36055) : every table of the v8
+     * installation would be created with it.
+     *
+     * @param connection the connection
+     */
+    static void warnMyIsamDefaultEngine(Connection connection)
+    {
+        try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery(SQL_DEFAULT_STORAGE_ENGINE))
+        {
+            if (result.next() && MYISAM.equalsIgnoreCase(result.getString(1)))
+            {
+                AppLogService.getLogger().warn("LiquibaseRunner : the default storage engine of the server is MyISAM (@@default_storage_engine) : "
+                        + "every table of this installation will be created with it, and the upgrade scripts that add a foreign key or a long "
+                        + "unique key will fail. Set default_storage_engine=InnoDB on the server (or the session init of the pool) before the first start");
+            }
+        }
+        catch (SQLException e)
+        {
+            AppLogService.error("LiquibaseRunner could not read the default storage engine", e);
         }
     }
 
