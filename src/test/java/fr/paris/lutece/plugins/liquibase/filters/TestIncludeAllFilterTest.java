@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import fr.paris.lutece.plugins.liquibase.LiquibaseContextFixture;
+import fr.paris.lutece.plugins.liquibase.LogCapture;
 import fr.paris.lutece.plugins.liquibase.LiquibaseRunnerContext;
 import fr.paris.lutece.plugins.liquibase.PluginMeta;
 
@@ -278,6 +279,39 @@ public class TestIncludeAllFilterTest
     public void migrationModeSyncsOnlyUpToTheStoredVersion( )
     {
         takeover( false, true );
+    }
+
+    @Test
+    public void migrationModeWarnTellsWhetherThisStartOrAPreviousOneRecordedTheVersion( )
+    {
+        // a start in migration mode on a v7 database : alpha had no version, the end of the run records the declared one
+        LiquibaseContextFixture.reset( false, false, false, false, false, true );
+        PluginMeta.getPluginsMeta( ).put( "alpha", "1.1.0-SNAPSHOT" );
+        assertFalse( _filter.include( UPDATE_LOWER ) );
+        LiquibaseContextFixture.close( );
+        assertEquals( "1.1.0-SNAPSHOT", LiquibaseContextFixture.DATASTORE.get( ALPHA + "migrationModeVersion" ) );
+
+        // the initialization of the application failed after the runner (a plugin that cannot load on the v7 schema) : the core runs
+        // it again in the same start, and the runner with it
+        try ( LogCapture log = new LogCapture( ) )
+        {
+            LiquibaseContextFixture.rerun( false, false, false, false, false, true );
+            assertFalse( _filter.include( UPDATE_LOWER ) );
+            assertFalse( _syncFilter.include( UPDATE_LOWER ), "still nothing recorded as executed" );
+            assertTrue( log.text( ).contains( "the version 1.1.0-SNAPSHOT of alpha was recorded in migration mode by an earlier run of this start" ),
+                    log.text( ) );
+            assertFalse( log.text( ).contains( "previous start" ), log.text( ) );
+        }
+
+        // the next start of the application, still in migration mode
+        try ( LogCapture log = new LogCapture( ) )
+        {
+            LiquibaseContextFixture.newStart( false, false, false, false, false, true );
+            assertFalse( _filter.include( UPDATE_LOWER ) );
+            assertFalse( _syncFilter.include( UPDATE_LOWER ) );
+            assertTrue( log.text( ).contains( "the version 1.1.0-SNAPSHOT of alpha was recorded by a previous start in migration mode" ), log.text( ) );
+            assertTrue( log.text( ).contains( ALPHA + "migrationModeVersion before the next start" ), log.text( ) );
+        }
     }
 
     @Test

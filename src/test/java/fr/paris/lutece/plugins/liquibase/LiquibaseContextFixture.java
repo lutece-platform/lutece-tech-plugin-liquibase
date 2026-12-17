@@ -75,6 +75,22 @@ public final class LiquibaseContextFixture
         LiquibaseRunnerContext.close();
     }
 
+    /**
+     * Starts a second run of the runner in the same start of the application, on the same datastore : the core runs the
+     * initialization of the application again when the first one failed (AppInitListener.initializedServiceFallback)
+     */
+    public static void rerun(boolean neverRan, boolean empty, boolean acceptSnapshot, boolean acceptUnstable, boolean dryRun, boolean migrationMode)
+    {
+        LiquibaseRunnerContext.initState(neverRan, empty, acceptSnapshot, acceptUnstable, dryRun, migrationMode, false);
+    }
+
+    /** Starts the run of a new start of the application, on the same datastore */
+    public static void newStart(boolean neverRan, boolean empty, boolean acceptSnapshot, boolean acceptUnstable, boolean dryRun, boolean migrationMode)
+    {
+        LiquibaseRunnerContext.forgetThisStart();
+        rerun(neverRan, empty, acceptSnapshot, acceptUnstable, dryRun, migrationMode);
+    }
+
     /** Ends the run without changelog sync */
     public static void close()
     {

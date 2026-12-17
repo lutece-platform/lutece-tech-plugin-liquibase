@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.LinkedHashMap;
@@ -40,6 +41,7 @@ public class LiquibaseRunnerContext
     /** Value of the upgradesSynced key once the upgrade scripts covered by the installed schema are recorded as executed */
     private static final String UPGRADES_SYNCED = "true";
     private static final String VERSION_SUFFIX = ".version";
+    private static final String MIGRATION_MODE_VERSION_SUFFIX = ".migrationModeVersion";
     
     private static final String CORE_PLUGIN_NAME = "core";
     /**
@@ -248,6 +250,9 @@ public class LiquibaseRunnerContext
           // keys, the component would then never be synchronized ; without its version, the next run starts it over
           entries.stream().sorted(Comparator.comparing((DatastoreEntry entry) -> entry.key.endsWith(VERSION_SUFFIX)))
                   .forEach(entry -> store.set(entry.key, entry.value));
+          // remembered for a second run in this start, which tells it apart from a previous start in its WARN
+          entries.stream().filter(entry -> entry.key.endsWith(MIGRATION_MODE_VERSION_SUFFIX))
+                  .forEach(entry -> migrationModeVersionsOfThisStart.put(entry.key, entry.value));
      }
      else 
      {
@@ -425,9 +430,10 @@ public class LiquibaseRunnerContext
      * <li>in migration mode, a stored version that a previous start in migration mode recorded while the component had none : no
      * sync either. Migration mode records the declared versions without running anything ; a second start in migration mode (a pod
      * restarted during the takeover of a v7 database, a liveness probe, a second replica) would otherwise find the declared version
-     * stored and mark the v7 -&gt; v8 upgrade scripts as executed without running them (LUT-35940). Such a version is recorded under
-     * the migrationModeVersion key too ; a version set by hand afterwards (the takeover procedure) differs from it and is
-     * synchronized as above.</li>
+     * stored and mark the v7 -&gt; v8 upgrade scripts as executed without running them (LUT-35940). The same happens within one
+     * start when the core runs the initialization of the application a second time after a failure (a plugin that cannot load on
+     * the schema migration mode left as it was). Such a version is recorded under the migrationModeVersion key too ; a version set
+     * by hand afterwards (the takeover procedure) differs from it and is synchronized as above.</li>
      * </ul>
      *
      * @param info            the SQL path info of a file of the component
@@ -456,10 +462,8 @@ public class LiquibaseRunnerContext
                 // reported once per component
                 return;
             }
-            AppLogService.getLogger().warn("LiquibaseRunner : the version {} of {} was recorded by a previous start in migration mode, without any "
-                    + "script run since : its update scripts are NOT recorded as executed. If the schema does hold them, set the version again or "
-                    + "empty the datastore key {} before this start", stored, info.isTheme() ? "theme " + info.getTheme() : info.getFullPluginName(),
-                    migrationModeVersionKey(info));
+            AppLogService.getLogger().warn(blockedSyncMessage(stored, info.isTheme() ? "theme " + info.getTheme() : info.getFullPluginName(),
+                    migrationModeVersionKey(info), stored.equals(migrationModeVersionsOfThisStart.get(migrationModeVersionKey(info)))));
             return;
         }
         PluginVersion storedVersion = parseVersion(stored, info, "installed");
@@ -470,6 +474,27 @@ public class LiquibaseRunnerContext
         {
             fullySynced.add(key);
         }
+    }
+
+    /**
+     * The WARN of a component whose sync a migrationModeVersion key prevents (see registerTakeoverSync)
+     *
+     * @param version   the stored version, recorded in migration mode
+     * @param component the plugin name, or "theme " followed by the theme name
+     * @param key       the migrationModeVersion key of the component
+     * @param thisStart true when an earlier run of this start recorded it (the initialization of the application ran a second time
+     *                  after a failure), false when a previous start did
+     * @return the message
+     */
+    static String blockedSyncMessage(String version, String component, String key, boolean thisStart)
+    {
+        String recordedBy = thisStart
+                ? "was recorded in migration mode by an earlier run of this start (the initialization of the application ran again after a "
+                        + "failure, see the errors above)"
+                : "was recorded by a previous start in migration mode";
+        return "LiquibaseRunner : the version " + version + " of " + component + " " + recordedBy + ", without any script run since : its "
+                + "update scripts are NOT recorded as executed. If the schema does hold them, set the version again or empty the datastore key "
+                + key + " before the next start";
     }
 
     /**
@@ -578,7 +603,7 @@ public class LiquibaseRunnerContext
 
     private static String migrationModeVersionKey(String componentName, boolean isTheme)
     {
-        return (isTheme ? "core.themes.status." : "core.plugins.status.") + componentName + ".migrationModeVersion";
+        return (isTheme ? "core.themes.status." : "core.plugins.status.") + componentName + MIGRATION_MODE_VERSION_SUFFIX;
     }
 
     private static String pluginVersionKey(String pluginName)
@@ -641,6 +666,13 @@ public class LiquibaseRunnerContext
     private static final Set<String> components = new HashSet<>();
     /** the upgradesSynced keys of the components whose sync a migrationModeVersion key prevented in this run, reported once */
     private static final Set<String> blockedSyncs = new HashSet<>();
+    /**
+     * The migrationModeVersion keys an earlier run of this start wrote, with their value. Kept from one run to the next (not
+     * reset by init) : the core runs the initialization of the application, and so this runner, a second time in the same start
+     * when the first one failed (AppInitListener.initializedServiceFallback), and that second run finds the keys the first one
+     * wrote.
+     */
+    private static final Map<String, String> migrationModeVersionsOfThisStart = new HashMap<>();
 
     /** files included by the main changelog filter in this run (included, not necessarily executed) */
     private static final List<String> includedFiles = new ArrayList<>();
@@ -841,6 +873,16 @@ public class LiquibaseRunnerContext
     static void useStore(Store testStore)
     {
         store = testStore == null ? DATASTORE : testStore;
+        // another datastore : what an earlier run of this start recorded is not in it
+        forgetThisStart();
+    }
+
+    /**
+     * Forgets the migrationModeVersion keys the earlier runs of this start wrote, as a new start of the application does (tests only)
+     */
+    static void forgetThisStart()
+    {
+        migrationModeVersionsOfThisStart.clear();
     }
 
     /**
