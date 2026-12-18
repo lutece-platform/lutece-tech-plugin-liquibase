@@ -85,3 +85,16 @@ hsqldb|AND EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 
 hsqldb|-- comment table_schema = database() AND table_name = 'x'|-- comment table_schema = database() AND table_name = 'x'
 mysql|-- precondition-sql-check expectedResult:0 SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = database() AND table_name = 'x'|-- precondition-sql-check expectedResult:0 SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = database() AND table_name = 'x'
 postgresql|-- precondition-sql-check expectedResult:0 SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = database() AND table_name = 'x'|-- precondition-sql-check expectedResult:0 SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'x'
+# build-config 3.0.4 changed rules (LUT-36234, LUT-36241, LUT-36242, LUT-36257, LUT-36258) : the PostgreSQL and HSQLDB checksums of
+# the changesets they rewrite moved, a v8 PostgreSQL or HSQLDB base installed before 3.0.4 is reinstalled (release note of 3.0.4)
+postgresql|  is_active BOOLEAN NOT NULL,|  is_active SMALLINT NOT NULL,
+postgresql|  is_open BOOLEAN DEFAULT FALSE NOT NULL,|  is_open SMALLINT DEFAULT 0 NOT NULL,
+postgresql|(1,'site','Site','Site',true,true,false,false,false);|(1,'site','Site','Site',1,1,0,0,0);
+postgresql|SELECT set_config('search_path', 'public', false);|SELECT set_config('search_path', 'public', false);
+postgresql|  starting_datetime DATETIME NOT NULL,|  starting_datetime timestamp NOT NULL,
+postgresql|  date_creation datetime,|  date_creation timestamp,
+hsqldb|INSERT INTO t VALUES (1, 0x3c3f786d6c);|INSERT INTO t VALUES (1, '3c3f786d6c');
+hsqldb|UPDATE core_stylesheet SET source= 0x3c3f WHERE id = 1;|UPDATE core_stylesheet SET source= '3c3f' WHERE id = 1;
+postgresql|INSERT INTO t VALUES ('a', 'Directives are ""default-src"" by default', 'target=""');|INSERT INTO t VALUES ('a', 'Directives are ""default-src"" by default', 'target=""');
+postgresql|INSERT INTO core_datastore VALUES ('k', /*E*/'^[\\w\\`\\}]+$');|INSERT INTO core_datastore VALUES ('k', E'^[\\w\\`\\}]+$');
+postgresql|ALTER TABLE t ADD `rank` INT;|ALTER TABLE t ADD rank INT;
