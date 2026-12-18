@@ -206,7 +206,14 @@ public class LiquibaseRunner implements IEarlyInitializationService
                     dryRunWriter.write(SQL_PG_DRY_RUN_HEADER);
                 }
                 DryRunOutput dryRunOutput = dryRunWriter == null ? null : new DryRunOutput(dryRunWriter);
+                // PostgreSQL : the sequences do not follow the explicit ids inserted by the scripts (LUT-36235)
+                boolean bResetSequences = dryRunWriter == null && isPostgresql(connection);
+                int nExecutedBefore = bResetSequences ? PostgresqlSequences.executedChangesets(connection) : 0;
                 runChangelogs(liquibase, database, resourceAccessor, dryRunOutput);
+                if (bResetSequences)
+                {
+                    PostgresqlSequences.afterRun(connection, nExecutedBefore);
+                }
                 if (dryRunOutput != null)
                 {
                     // writes what is left, the dry run file itself is closed by its owner
