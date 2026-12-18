@@ -147,9 +147,16 @@ public final class ScenarioRunner
 
     private static void report( PrintWriter out )
     {
-        LiquibaseRunnerContext.includedFiles( ).forEach( f -> out.println( "included=" + f ) );
-        LiquibaseRunnerContext.syncedFiles( ).forEach( f -> out.println( "synced=" + f ) );
-        LiquibaseRunnerContext.refusedFiles( ).forEach( f -> out.println( "refused=" + f ) );
+        try
+        {
+            LiquibaseRunnerContext.includedFiles( ).forEach( f -> out.println( "included=" + f ) );
+            LiquibaseRunnerContext.syncedFiles( ).forEach( f -> out.println( "synced=" + f ) );
+            LiquibaseRunnerContext.refusedFiles( ).forEach( f -> out.println( "refused=" + f ) );
+        }
+        catch( LinkageError e )
+        {
+            // classes older than LUT-35933 (-Dlqtest.before.classes) : no file lists
+        }
     }
 
     private static Properties load( String path ) throws Exception

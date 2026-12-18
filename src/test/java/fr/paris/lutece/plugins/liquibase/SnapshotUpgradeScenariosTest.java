@@ -54,6 +54,8 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
  * is created per scenario (e.g. jdbc:mariadb://127.0.0.1:3399/ or jdbc:postgresql://127.0.0.1:5499/postgres)</li>
  * <li>lqtest.variant : after (default, with assertions) or before (record only, to run on the code without the fix)</li>
  * <li>lqtest.extra.cp : classpath added to the startup JVMs (the postgresql driver)</li>
+ * <li>lqtest.before.classes : classes of develop before LUT-35933 for the starts "with 2.0.2" ; without it, the current code runs and
+ * the state 2.0.2 leaves is restored after the start</li>
  * </ul>
  * The report goes to target/lqtest/&lt;db&gt;-&lt;variant&gt;/report.md.
  *
@@ -1958,10 +1960,24 @@ public class SnapshotUpgradeScenariosTest
             return run( label, null, "normal" ).get( 0 );
         }
 
-        /** a startup with the code of plugin-liquibase 2.0.2 (develop before the fix), given by -Dlqtest.before.classes */
+        /**
+         * The first startup of a database created by plugin-liquibase 2.0.2 (develop before LUT-35933). With -Dlqtest.before.classes (the
+         * classes of develop before LUT-35933, e.g. 591aba7 compiled : the 2.0.2 release jar lacks the LiquibaseRunnerContext.useStore test
+         * hook), that code runs. Without it, the current code runs and the state 2.0.2 leaves is restored : before LUT-36252 the current
+         * code ran silently, so the database was one created by the fixed code (upgradesSynced=true, upgrade rows synced) and s24 and s32a
+         * failed.
+         */
         Start startWith202( String label ) throws Exception
         {
-            return run( label, System.getProperty( "lqtest.before.classes" ), "normal" ).get( 0 );
+            String before = System.getProperty( "lqtest.before.classes" );
+            Start start = run( label, before, "normal" ).get( 0 );
+            if ( before == null || before.isEmpty( ) )
+            {
+                // 2.0.2 neither synchronizes the upgrade scripts of a fresh install nor writes upgradesSynced
+                sql( "DELETE FROM core_datastore WHERE entity_key LIKE '%.upgradesSynced'", "DELETE FROM DATABASECHANGELOG WHERE FILENAME LIKE '%upgrade%'" );
+                note( "state of 2.0.2 : upgradesSynced and the synced upgrade rows removed (no -Dlqtest.before.classes)" );
+            }
+            return start;
         }
 
         Start crashAfterUpdate( String label ) throws Exception
