@@ -65,6 +65,40 @@ Un changeset sans aucune instruction (seulement des commentaires ou des directiv
 
 Une base qui ne contient que les tables de liquibase (`DATABASECHANGELOG`, `DATABASECHANGELOGLOCK`, ou les noms fixés par `liquibase.databaseChangeLogTableName` / `liquibase.databaseChangeLogLockTableName`) est vide : liquibase les crée avant de prendre son verrou, et un premier démarrage arrêté à ce moment (second réplica, arrêt forcé, délai dépassé) est repris depuis le début par le suivant.
 
+## Verrou du changelog
+
+| Propriété| Description| Valeur par défaut|
+|-----------------|-----------------|-----------------|
+|  `liquibase.changelogLockWaitTimeInMinutes` | Minutes qu'un démarrage attend le verrou du changelog de liquibase avant d'échouer (réglage liquibase `changelogLockWaitTimeInMinutes`).| 5 (défaut de liquibase)|
+
+Un run prend la ligne de verrou de `DATABASECHANGELOGLOCK` (ou de la table nommée par `liquibase.databaseChangeLogLockTableName`) pour chacune de ses mises à jour et la libère à la fin de celle-ci. Un run tué en cours (SIGKILL d'un pod, sonde de démarrage qui abandonne, serveur arrêté brutalement) laisse la ligne verrouillée, `lockedby` nommant l'hôte et l'adresse de l'instance tuée. Chaque démarrage suivant attend alors le verrou, échoue avec `Could not acquire change log lock` (service critique de démarrage en échec, HTTP 503), et ce à chaque démarrage tant que le verrou n'est pas libéré à la main.
+
+Quand un démarrage doit attendre le verrou, un WARN sur le logger `lutece.init` nomme le détenteur, depuis quand et depuis combien de temps (`LiquibaseRunner : waiting for the changelog lock held by <lockedby> since <lockgranted> (<age>)`), au début de l'attente puis toutes les minutes. Quand l'attente abandonne, une ERROR sur le même logger reprend le détenteur et donne l'instruction qui libère le verrou pour la base de la connexion, avec le nom de table configuré ; le démarrage échoue ensuite comme avant.
+
+Libération manuelle. Vérifier d'abord qu'aucune autre instance ne migre cette base (autre réplica, mise à jour progressive, job sur la même base) : un verrou pris il y a quelques minutes par une instance toujours en marche est une migration en cours, pas un reste, et ne doit pas être libéré. Puis le libérer avec l'instruction que l'ERROR imprime seule sur sa dernière ligne, terminée par un point-virgule, avec le nom de table et le schéma du site, à copier telle quelle (psql -c, client mariadb). Sans l'ERROR, PostgreSQL et HSQLDB :
+
+```sql
+UPDATE databasechangeloglock SET locked = false, lockgranted = NULL, lockedby = NULL WHERE id = 1;
+```
+
+MySQL / MariaDB :
+
+```sql
+UPDATE databasechangeloglock SET locked = 0, lockgranted = NULL, lockedby = NULL WHERE id = 1;
+```
+
+Vérifier que le verrou est libre, puis redémarrer :
+
+```sql
+SELECT locked, lockgranted, lockedby FROM databasechangeloglock;
+```
+
+Les changesets que le run tué n'avait pas terminés sont rejoués : sous MySQL / MariaDB, dont le DDL n'est pas transactionnel, un changeset de plusieurs instructions peut avoir été appliqué en partie et doit être complété ou défait à la main avant le démarrage.
+
+Délais : l'attente du verrou doit rester inférieure au délai accordé par la sonde de démarrage (pour Kubernetes `failureThreshold` x `periodSeconds`), pour que l'ERROR soit écrite avant que la sonde ne tue le pod, et les deux doivent rester supérieurs à la plus longue migration attendue (première installation, grosse montée de version), pour qu'un second réplica démarré pendant une migration l'attende au lieu d'échouer, et que la sonde ne tue pas l'instance qui migre. L'attente par défaut est celle de liquibase, 5 minutes : l'augmenter avec `liquibase.changelogLockWaitTimeInMinutes` quand une migration peut durer plus longtemps, ne jamais la descendre sous la plus longue migration.
+
+Ne jamais interrompre un run en cours : c'est ce qui laisse le verrou pris et un changeset appliqué en partie. Le cœur n'interrompt pas non plus le LiquibaseRunner sur un démarrage lent (LUT-36272).
+
 
 # Dialectes SQL : les règles de réécriture de build-config
 

@@ -65,6 +65,40 @@ A changeset without any statement (only comments or liquibase directives) is lef
 
 A database holding only the liquibase tables (`DATABASECHANGELOG`, `DATABASECHANGELOGLOCK`, or the names set by `liquibase.databaseChangeLogTableName` / `liquibase.databaseChangeLogLockTableName`) is empty : liquibase creates them before it takes its lock, and a first startup stopped then (a second replica, a kill, a timeout) is started over by the next one.
 
+## Changelog lock
+
+| Property| Description| Default Value|
+|-----------------|-----------------|-----------------|
+|  `liquibase.changelogLockWaitTimeInMinutes` | Minutes a start waits for the liquibase changelog lock before it fails (liquibase setting `changelogLockWaitTimeInMinutes`).| 5 (liquibase default)|
+
+A run takes the lock row of `DATABASECHANGELOGLOCK` (or of the table named by `liquibase.databaseChangeLogLockTableName`) for each of its updates and releases it when the update ends. A run killed in the middle (SIGKILL of a pod, a startup probe that gives up, a server stopped hard) leaves the row locked, with `lockedby` naming the host and address of the killed instance. Every later start then waits for the lock, fails with `Could not acquire change log lock` (critical startup service failed, HTTP 503), and does so at every start until the lock is released by hand.
+
+When a start has to wait for the lock, a WARN on the `lutece.init` logger names the holder, since when and for how long (`LiquibaseRunner : waiting for the changelog lock held by <lockedby> since <lockgranted> (<age>)`), at the start of the wait and then every minute. When the wait gives up, an ERROR on the same logger repeats the holder and gives the statement that releases the lock for the database of the connection, with the configured table name; the start then fails as before.
+
+Manual release. Check first that no other instance is migrating this database (another replica, a rolling update, a job using the same database): a lock taken a few minutes ago by an instance that is still running is a migration in progress, not a leftover, and must not be released. Then release it with the statement the ERROR prints alone on its last line, ended by a semicolon, with the table name and schema of the site, to be copied as it is (psql -c, the mariadb client). Without the ERROR, PostgreSQL and HSQLDB:
+
+```sql
+UPDATE databasechangeloglock SET locked = false, lockgranted = NULL, lockedby = NULL WHERE id = 1;
+```
+
+MySQL / MariaDB:
+
+```sql
+UPDATE databasechangeloglock SET locked = 0, lockgranted = NULL, lockedby = NULL WHERE id = 1;
+```
+
+Check that the lock is free, then start again:
+
+```sql
+SELECT locked, lockgranted, lockedby FROM databasechangeloglock;
+```
+
+The changesets the killed run had not finished run again: on MySQL / MariaDB, whose DDL is not transactional, a changeset of several statements may have been applied in part and must be completed or undone by hand before the start.
+
+Timings: the lock wait must stay below the allowance of the startup probe (for Kubernetes `failureThreshold` x `periodSeconds`), so that the ERROR is written before the probe kills the pod, and both must stay above the longest migration expected (a first install, a large upgrade), so that a second replica started during a migration waits for it instead of failing, and the probe does not kill the instance that migrates. The default wait is the liquibase one, 5 minutes: raise it with `liquibase.changelogLockWaitTimeInMinutes` when a migration may last longer, never lower it below the longest migration.
+
+Never abort a run in the middle: it is what leaves the lock held and a changeset applied in part. The core does not interrupt the LiquibaseRunner either on a slow start (LUT-36272).
+
 
 # SQL dialects: the rewriting rules of build-config
 

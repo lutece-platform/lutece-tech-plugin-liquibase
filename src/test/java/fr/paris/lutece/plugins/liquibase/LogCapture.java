@@ -13,7 +13,7 @@ import org.apache.logging.log4j.core.config.Property;
 import fr.paris.lutece.portal.service.util.AppLogService;
 
 /**
- * Captures the WARN and ERROR messages of the application logger (AppLogService) while it is open.
+ * Captures the WARN and ERROR messages of the application logger (AppLogService), or of a named logger, while it is open.
  */
 public final class LogCapture extends AbstractAppender implements AutoCloseable
 {
@@ -26,8 +26,24 @@ public final class LogCapture extends AbstractAppender implements AutoCloseable
      */
     public LogCapture( )
     {
+        this( (Logger) AppLogService.getLogger( ) );
+    }
+
+    /**
+     * Starts capturing the WARN and ERROR messages of a named logger
+     *
+     * @param strLoggerName
+     *            the logger name, lutece.init for instance
+     */
+    public LogCapture( String strLoggerName )
+    {
+        this( (Logger) org.apache.logging.log4j.LogManager.getLogger( strLoggerName ) );
+    }
+
+    private LogCapture( Logger logger )
+    {
         super( "LogCapture", null, null, true, Property.EMPTY_ARRAY );
-        _logger = (Logger) AppLogService.getLogger( );
+        _logger = logger;
         _level = _logger.getLevel( );
         start( );
         _logger.addAppender( this );

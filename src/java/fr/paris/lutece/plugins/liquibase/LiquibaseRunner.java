@@ -113,6 +113,8 @@ public class LiquibaseRunner implements IEarlyInitializationService
                     //System.setProperty("liquibase.shouldSendAnalytics", "false");
                     System.setProperty("liquibase.analytics.enabled", AppPropertiesService.getProperty(ANALYTICS_ENABLED, "false"));
                     System.setProperty("liquibase.sql.logLevel", AppPropertiesService.getProperty(SQL_LOG_LEVEL, "DEBUG"));
+                    // the wait for the changelog lock (LUT-36273), the liquibase default when the property is not set
+                    ChangelogLockService.configureWaitTime(AppPropertiesService.getProperty(ChangelogLockService.PROPERTY_LOCK_WAIT));
 
                     boolean forceFailOnErrorFalse = !AppPropertiesService.getPropertyBoolean(FAIL_ON_ERROR, true);
                     resourceAccessor = new RegexpFilteringResourceAccessor(new ClassLoaderResourceAccessor(), helper, forceFailOnErrorFalse);
