@@ -248,4 +248,122 @@ public class ChangelogLockServiceTest
         }
         assertEquals( "8.0.0", LiquibaseContextFixture.DATASTORE.get( "core.plugins.status.core.version" ), "the run completed" );
     }
+
+    private static Object lockRow( Database database, String column ) throws Exception
+    {
+        Connection connection = ( (JdbcConnection) database.getConnection( ) ).getUnderlyingConnection( );
+        try ( Statement statement = connection.createStatement( );
+                java.sql.ResultSet result = statement.executeQuery( "SELECT " + column + " FROM DATABASECHANGELOGLOCK WHERE ID = 1" ) )
+        {
+            return result.next( ) ? result.getObject( 1 ) : null;
+        }
+        finally
+        {
+            connection.commit( );
+        }
+    }
+
+    private static int rows( Database database, String table ) throws Exception
+    {
+        Connection connection = ( (JdbcConnection) database.getConnection( ) ).getUnderlyingConnection( );
+        try ( Statement statement = connection.createStatement( ); java.sql.ResultSet result = statement.executeQuery( "SELECT COUNT(*) FROM " + table ) )
+        {
+            result.next( );
+            return result.getInt( 1 );
+        }
+        finally
+        {
+            connection.commit( );
+        }
+    }
+
+    @Test
+    public void lockHeldForTheRunIsReentrantAcrossInstancesAndReleasedOnce( ) throws Exception
+    {
+        Database database = database( "lockrunheld" );
+        System.setProperty( ChangelogLockService.LIQUIBASE_LOCK_WAIT, "0" );
+        System.setProperty( POLL_RATE, "0" );
+        try ( ChangelogLockService.RunLock runLock = ChangelogLockService.lockForRun( database ) )
+        {
+            assertEquals( Boolean.TRUE, lockRow( database, "LOCKED" ), "the run holds the lock" );
+            assertTrue( ChangelogLockService.isHeldByRunner( database ) );
+            // liquibase resets its factory after each update : a new instance does not know that the run holds the lock
+            LockServiceFactory.getInstance( ).resetAll( );
+            ChangelogLockService fresh = (ChangelogLockService) LockServiceFactory.getInstance( ).getLockService( database );
+            fresh.waitForLock( );
+            assertTrue( fresh.hasChangeLogLock( ), "the update gets the lock of the run at once" );
+            fresh.releaseLock( );
+            assertEquals( Boolean.TRUE, lockRow( database, "LOCKED" ), "the end of an update does not release the lock of the run" );
+            // another instance of the application, on its own connection, waits for it
+            Database other = database( "lockrunheld" );
+            ChangelogLockService otherService = new ChangelogLockService( );
+            otherService.setDatabase( other );
+            assertFalse( otherService.acquireLock( ), "another instance does not get the lock while the run holds it" );
+            other.close( );
+        }
+        assertFalse( ChangelogLockService.isHeldByRunner( database ) );
+        assertEquals( Boolean.FALSE, lockRow( database, "LOCKED" ), "released at the end of the run" );
+        database.close( );
+    }
+
+    @Test
+    public void runWaitsForTheLockOfAnotherInstanceBeforeReadingTheDatabase( ) throws Exception
+    {
+        Database database = site( "lockrunwait" );
+        killedRun( database );
+        System.setProperty( ChangelogLockService.LIQUIBASE_LOCK_WAIT, "0" );
+        System.setProperty( POLL_RATE, "0" );
+        Connection connection = ( (JdbcConnection) database.getConnection( ) ).getUnderlyingConnection( );
+        assertThrows( LockException.class,
+                ( ) -> LiquibaseRunner.execute( connection, database, new DirectoryResourceAccessor( _site ), (java.io.Writer) null ) );
+        Connection check = DriverManager.getConnection( "jdbc:hsqldb:mem:lockrunwait", "SA", "" );
+        assertFalse( LiquibaseRunnerContext.hasTable( check, "DATABASECHANGELOG" ), "nothing read nor created before the lock" );
+        check.close( );
+    }
+
+    @Test
+    public void runHoldsOneLockAndReplaysNothingOnAnInstalledDatabase( ) throws Exception
+    {
+        Database database = site( "lockrunonce" );
+        Connection connection = ( (JdbcConnection) database.getConnection( ) ).getUnderlyingConnection( );
+        LiquibaseRunner.execute( connection, database, new DirectoryResourceAccessor( _site ), (java.io.Writer) null );
+        assertEquals( "8.0.0", LiquibaseContextFixture.DATASTORE.get( "core.plugins.status.core.version" ), "the run completed" );
+        Database again = database( "lockrunonce" );
+        assertEquals( Boolean.FALSE, lockRow( again, "LOCKED" ), "released at the end of the run" );
+        int nRows = rows( again, "DATABASECHANGELOG" );
+        assertEquals( 1, nRows );
+        Connection againConnection = ( (JdbcConnection) again.getConnection( ) ).getUnderlyingConnection( );
+        LiquibaseRunnerContext.initState( false, false, true, true, false, false );
+        LiquibaseRunner.execute( againConnection, again, new DirectoryResourceAccessor( _site ), (java.io.Writer) null );
+        Database check = database( "lockrunonce" );
+        assertEquals( nRows, rows( check, "DATABASECHANGELOG" ), "nothing replayed" );
+        assertEquals( Boolean.FALSE, lockRow( check, "LOCKED" ) );
+        check.close( );
+    }
+
+    @Test
+    public void lockTableInitializationKeepsTheRowOfAnotherInstance( ) throws Exception
+    {
+        Database database = database( "lockinit" );
+        killedRun( database );
+        // the table and its locked row exist : a new instance initializing the table leaves them
+        ChangelogLockService service = new ChangelogLockService( );
+        service.setDatabase( database );
+        service.init( );
+        assertEquals( Boolean.TRUE, lockRow( database, "LOCKED" ) );
+        assertEquals( HOLDER, lockRow( database, "LOCKEDBY" ) );
+        // an empty table gets its row, unlocked
+        Connection connection = ( (JdbcConnection) database.getConnection( ) ).getUnderlyingConnection( );
+        try ( Statement statement = connection.createStatement( ) )
+        {
+            statement.executeUpdate( "DELETE FROM DATABASECHANGELOGLOCK" );
+        }
+        connection.commit( );
+        ChangelogLockService next = new ChangelogLockService( );
+        next.setDatabase( database );
+        next.init( );
+        assertEquals( 1, rows( database, "DATABASECHANGELOGLOCK" ) );
+        assertEquals( Boolean.FALSE, lockRow( database, "LOCKED" ) );
+        database.close( );
+    }
 }

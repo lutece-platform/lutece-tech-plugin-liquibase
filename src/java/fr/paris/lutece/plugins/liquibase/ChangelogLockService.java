@@ -5,17 +5,33 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Locale;
+import java.util.Set;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import liquibase.GlobalConfiguration;
+import liquibase.Scope;
+import liquibase.changelog.ChangeLogHistoryServiceFactory;
 import liquibase.database.Database;
+import liquibase.database.ObjectQuotingStrategy;
+import liquibase.database.core.DB2Database;
+import liquibase.database.core.DerbyDatabase;
 import liquibase.database.jvm.JdbcConnection;
+import liquibase.exception.DatabaseException;
 import liquibase.exception.LockException;
+import liquibase.executor.Executor;
+import liquibase.executor.ExecutorService;
+import liquibase.executor.jvm.ChangelogJdbcMdcListener;
+import liquibase.lockservice.LockService;
+import liquibase.lockservice.LockServiceFactory;
 import liquibase.lockservice.StandardLockService;
+import liquibase.statement.core.CreateDatabaseChangeLogLockTableStatement;
+import liquibase.statement.core.InsertStatement;
 
 /**
  * The liquibase lock service of the runner (LUT-36273) : the standard one, which also tells on the lutece.init logger who
@@ -28,6 +44,14 @@ import liquibase.lockservice.StandardLockService;
  * It is declared in META-INF/services/liquibase.lockservice.LockService, with a priority above the standard lock service :
  * liquibase resets its lock service factory after each update and loads the lock services again from the service loader, a
  * lock service registered by code would be lost after the first update of the run.
+ *
+ * One lock for the whole run (LUT-36317) : the runner takes the lock with {@link #lockForRun(Database)} before it reads the state of
+ * the database, and keeps it through the pre-execution update, the main update, the changelog sync and the datastore update. Liquibase
+ * takes the lock of an update only after it has parsed the changelog, and the parsing creates DATABASECHANGELOG when it is missing
+ * (DatabaseChangeLog.include calls ChangeLogHistoryService.init, liquibase 5.0.4) : two instances started together on an empty
+ * database both created it, and the second failed. Each update of the run asks liquibase's lock service again, a new instance after
+ * each reset of the factory : the instances of this class answer that the lock is held, without a query, and do not release it, while
+ * the runner holds it for the database. The holding is kept per Database object, out of the instances.
  */
 public class ChangelogLockService extends StandardLockService
 {
@@ -42,6 +66,11 @@ public class ChangelogLockService extends StandardLockService
     private static final long MINUTE = 60 * SECOND;
     private static final long HOUR = 60 * MINUTE;
     private static final long DAY = 24 * HOUR;
+
+    /** the attempts to create and initialize the lock table, as liquibase does */
+    private static final int INIT_ATTEMPTS = 10;
+    /** the databases whose changelog lock the runner holds for its whole run, by identity */
+    private static final Set<Database> HELD_BY_RUNNER = Collections.synchronizedSet( Collections.newSetFromMap( new IdentityHashMap<>( ) ) );
 
     /** when the current wait started, 0 when the run does not wait */
     private long _lWaitStart;
@@ -69,6 +98,17 @@ public class ChangelogLockService extends StandardLockService
     @Override
     public boolean acquireLock( ) throws LockException
     {
+        if ( isHeldByRunner( database ) )
+        {
+            if ( !hasChangeLogLock )
+            {
+                // what the standard service does once it holds the lock : the history is read again
+                hasChangeLogLock = true;
+                Scope.getCurrentScope( ).getSingleton( ChangeLogHistoryServiceFactory.class ).resetDatabase( database );
+                database.setCanCacheLiquibaseTableInfo( true );
+            }
+            return true;
+        }
         boolean bAcquired = super.acquireLock( );
         if ( bAcquired )
         {
@@ -118,11 +158,188 @@ public class ChangelogLockService extends StandardLockService
         }
     }
 
+    /**
+     * Releases the lock, unless the runner holds it for its whole run : the update that asks for the release is then one step of the
+     * run, the runner releases the lock when the run ends
+     */
+    @Override
+    public void releaseLock( ) throws LockException
+    {
+        if ( isHeldByRunner( database ) )
+        {
+            hasChangeLogLock = false;
+            return;
+        }
+        super.releaseLock( );
+    }
+
     @Override
     public void reset( )
     {
         super.reset( );
         _lWaitStart = 0;
+    }
+
+    /**
+     * Creates and initializes the lock table as liquibase does, except that the lock row is inserted alone : liquibase deletes the
+     * rows of the table before it inserts its row, so an instance that found the table empty could delete the row another instance
+     * has just inserted and locked, on a database where several instances start together. A failure (the table or the row created by
+     * another instance meanwhile) is retried, as liquibase does. The dry run output, Derby and DB2 keep the initialization of liquibase.
+     */
+    @Override
+    public void init( ) throws DatabaseException
+    {
+        Executor executor = Scope.getCurrentScope( ).getSingleton( ExecutorService.class ).getExecutor( "jdbc", database );
+        if ( !executor.updatesDatabase( ) || database instanceof DerbyDatabase || database instanceof DB2Database )
+        {
+            super.init( );
+            return;
+        }
+        for ( int i = 1;; i++ )
+        {
+            try
+            {
+                if ( !isDatabaseChangeLogLockTableCreated( true ) )
+                {
+                    ChangelogJdbcMdcListener.execute( database, ex -> ex.execute( new CreateDatabaseChangeLogLockTableStatement( ) ) );
+                    database.commit( );
+                    hasDatabaseChangeLogLockTable = true;
+                }
+                if ( !isDatabaseChangeLogLockTableInitialized( false, true ) )
+                {
+                    insertLockRow( );
+                    database.commit( );
+                    isDatabaseChangeLogLockTableInitialized = true;
+                }
+                return;
+            }
+            catch( DatabaseException | RuntimeException e )
+            {
+                if ( i >= INIT_ATTEMPTS )
+                {
+                    throw e;
+                }
+                LOG_INIT.debug( "LiquibaseRunner : creating or initializing the lock table failed, attempt {} of {} : {}", i, INIT_ATTEMPTS,
+                        e.getMessage( ) );
+                database.rollback( );
+                try
+                {
+                    Thread.sleep( random.nextInt( 1000 ) );
+                }
+                catch( InterruptedException ie )
+                {
+                    Thread.currentThread( ).interrupt( );
+                }
+            }
+        }
+    }
+
+    /**
+     * Inserts the lock row, unlocked, with the quoting liquibase uses for its tables
+     *
+     * @throws DatabaseException
+     *             if the row cannot be inserted, another instance inserted it for instance
+     */
+    private void insertLockRow( ) throws DatabaseException
+    {
+        InsertStatement insert = new InsertStatement( database.getLiquibaseCatalogName( ), database.getLiquibaseSchemaName( ),
+                database.getDatabaseChangeLogLockTableName( ) ).addColumnValue( "ID", 1 ).addColumnValue( "LOCKED", Boolean.FALSE );
+        ObjectQuotingStrategy current = database.getObjectQuotingStrategy( );
+        database.setObjectQuotingStrategy( ObjectQuotingStrategy.LEGACY );
+        try
+        {
+            ChangelogJdbcMdcListener.execute( database, ex -> ex.execute( insert ) );
+        }
+        finally
+        {
+            database.setObjectQuotingStrategy( current );
+        }
+    }
+
+    /**
+     * @param database
+     *            a database
+     * @return whether the runner holds the changelog lock of this database for its whole run
+     */
+    static boolean isHeldByRunner( Database database )
+    {
+        return database != null && HELD_BY_RUNNER.contains( database );
+    }
+
+    /**
+     * Takes the changelog lock of the database for the whole run of the runner (LUT-36317), waiting for it as an update does : every
+     * update of the run then finds it held, and leaves it held. Taken before the runner reads the state of the database, given back by
+     * {@link RunLock#close()} at the end of the run, whatever its outcome.
+     *
+     * @param database
+     *            the database of the run
+     * @return the lock, to close at the end of the run
+     * @throws LockException
+     *             if the lock cannot be taken within the wait
+     */
+    static RunLock lockForRun( Database database ) throws LockException
+    {
+        LockService service = LockServiceFactory.getInstance( ).getLockService( database );
+        if ( !( service instanceof ChangelogLockService ) )
+        {
+            // another lock service took precedence : each update takes and releases the lock on its own, as before LUT-36317
+            LOG_INIT.warn( "LiquibaseRunner : the liquibase lock service is {}, not the one of the plugin : the changelog lock is taken by each update, "
+                    + "not for the whole run", service.getClass( ).getName( ) );
+            return ( ) -> {
+            };
+        }
+        service.waitForLock( );
+        HELD_BY_RUNNER.add( database );
+        return ( ) -> releaseForRun( database );
+    }
+
+    /**
+     * Gives back the lock taken by {@link #lockForRun(Database)}. A failure is logged with the statement that releases the lock by
+     * hand, it does not hide the outcome of the run.
+     *
+     * @param database
+     *            the database of the run
+     */
+    private static void releaseForRun( Database database )
+    {
+        if ( !HELD_BY_RUNNER.remove( database ) )
+        {
+            return;
+        }
+        try
+        {
+            // a failed run may leave a transaction open, aborted on PostgreSQL : the release reads the database first
+            database.rollback( );
+        }
+        catch( DatabaseException | RuntimeException e )
+        {
+            LOG_INIT.debug( "LiquibaseRunner : rollback before the release of the changelog lock failed : {}", e.getMessage( ) );
+        }
+        try
+        {
+            LockServiceFactory.getInstance( ).getLockService( database ).releaseLock( );
+        }
+        catch( LockException | RuntimeException e )
+        {
+            LOG_INIT.error( "LiquibaseRunner : the changelog lock could not be released at the end of the run, the next start will wait for it. "
+                    + "Release it with the statement below once no instance runs (see the README):\n"
+                    + releaseStatement( database.getShortName( ), lockTableName( database ) ) + ";", e );
+        }
+        finally
+        {
+            LockServiceFactory.getInstance( ).resetAll( );
+        }
+    }
+
+    /**
+     * The changelog lock held by the runner for its run
+     */
+    @FunctionalInterface
+    interface RunLock extends AutoCloseable
+    {
+        /** Gives the lock back */
+        @Override
+        void close( );
     }
 
     /**

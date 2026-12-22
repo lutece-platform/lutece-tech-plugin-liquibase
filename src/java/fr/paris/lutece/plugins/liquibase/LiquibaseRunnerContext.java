@@ -121,8 +121,9 @@ public class LiquibaseRunnerContext
     /**
      * Initializes the context.
      * 
-     * Determines whether if the db is empty and if liquibase has ever been run or not. Meant to be run once at startup
-     * 
+     * Determines whether if the db is empty and if liquibase has ever been run or not. Meant to be run once at startup, once the runner
+     * holds the changelog lock (LUT-36317) : another instance may be migrating the same database until then.
+     *
      * @param connection from the main pool
      * @throws SQLException
      */
@@ -145,11 +146,8 @@ public class LiquibaseRunnerContext
         refusedFiles.clear();
         refusedByComponent.clear();
         aboveDeclared.clear();
-        final String firstRunRequest = store.getProperty(SQL__FIRST_LIQUIBASE_RUN_EVER);
-        liquibaseNeverRan = StringUtils.isBlank(firstRunRequest) ? !hasTable(connection, changelogTableName()) : runQuery(firstRunRequest, r -> r.getInt(1)) == 0;
-        final String emptyDbRequest = store.getProperty(SQL__EMPTY_DB);
-        emptyDb = StringUtils.isBlank(emptyDbRequest) ? !hasTableBesides(connection, changelogTableName(), changelogLockTableName())
-                : runQuery(emptyDbRequest, r -> r.getInt(1)) == 0;
+        liquibaseNeverRan = readNeverRan(connection);
+        emptyDb = readEmptyDb(connection);
         coreCreatedByLiquibase = !liquibaseNeverRan && coreCreateRecorded();
         AppLogService.info("LiquibaseRunnerContext liquibaseNeverRan : {} , emptyDb : {} , coreCreatedByLiquibase : {}", liquibaseNeverRan, emptyDb,
                 coreCreatedByLiquibase);
@@ -190,8 +188,9 @@ public class LiquibaseRunnerContext
      * reference a MyISAM table (errno 150, Foreign key constraint is incorrectly formed), a unique key longer than 1000 bytes is refused.
      *
      * On a takeover start (first liquibase run, migration mode), a MyISAM base table in the schema of the connection stops the startup :
-     * this method is called by {@link #init(Connection)}, before liquibase writes anything (no DATABASECHANGELOG, no lock table, no
-     * datastore key), and its exception goes the way of a failed changeset. Nothing is written, so a restart stops again until the tables
+     * this method is called by {@link #init(Connection)}, before liquibase writes anything (no DATABASECHANGELOG, no datastore key ; the
+     * lock table is not created either, a takeover start stops in {@link #checkMyIsamBeforeLock(Connection)} before the runner takes the
+     * changelog lock), and its exception goes the way of a failed changeset. Nothing is written, so a restart stops again until the tables
      * are converted. With liquibase.accept.myisam.tables=true, it only warns and the startup goes on. Outside a takeover (site already on
      * v8), it only warns.
      *
@@ -202,25 +201,12 @@ public class LiquibaseRunnerContext
      */
     static void checkMyIsamTables(Connection connection, boolean takeover, boolean accept)
     {
-        List<String> tables = new ArrayList<>();
-        try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery(SQL_MYISAM_TABLES))
-        {
-            while (result.next())
-            {
-                tables.add(result.getString(1));
-            }
-        }
-        catch (SQLException e)
-        {
-            AppLogService.error("LiquibaseRunner could not list the MyISAM tables", e);
-            return;
-        }
-        if (tables.isEmpty())
+        List<String> tables = myIsamTables(connection);
+        if (tables == null || tables.isEmpty())
         {
             return;
         }
-        String shown = String.join(", ", tables.subList(0, Math.min(MYISAM_TABLES_SHOWN, tables.size())))
-                + (tables.size() > MYISAM_TABLES_SHOWN ? ", ..." : "");
+        String shown = shownTables(tables);
         if (!takeover)
         {
             AppLogService.getLogger().warn("LiquibaseRunner : the database holds {} MyISAM table(s) ({}) : an upgrade script that adds a foreign key "
@@ -236,13 +222,106 @@ public class LiquibaseRunnerContext
                     LIQUIBASE_ACCEPT_MYISAM_TABLES, tables.size(), shown, SQL_MYISAM_CONVERSION);
             return;
         }
-        throw new IllegalStateException("LiquibaseRunner : startup stopped before any change to the database : the database taken over holds "
+        throw myIsamStop(tables);
+    }
+
+    /**
+     * @param connection the connection
+     * @return the MyISAM base tables of the schema of the connection, null when they cannot be listed
+     */
+    private static List<String> myIsamTables(Connection connection)
+    {
+        List<String> tables = new ArrayList<>();
+        try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery(SQL_MYISAM_TABLES))
+        {
+            while (result.next())
+            {
+                tables.add(result.getString(1));
+            }
+        }
+        catch (SQLException e)
+        {
+            AppLogService.error("LiquibaseRunner could not list the MyISAM tables", e);
+            return null;
+        }
+        return tables;
+    }
+
+    /**
+     * @param tables the MyISAM tables
+     * @return the first tables, for the messages
+     */
+    private static String shownTables(List<String> tables)
+    {
+        return String.join(", ", tables.subList(0, Math.min(MYISAM_TABLES_SHOWN, tables.size())))
+                + (tables.size() > MYISAM_TABLES_SHOWN ? ", ..." : "");
+    }
+
+    /**
+     * @param tables the MyISAM tables
+     * @return the exception that stops a takeover start
+     */
+    private static IllegalStateException myIsamStop(List<String> tables)
+    {
+        String shown = shownTables(tables);
+        return new IllegalStateException("LiquibaseRunner : startup stopped before any change to the database : the database taken over holds "
                 + tables.size() + " MyISAM table(s) (" + shown + "), created by the Lutece 7 Ant initialization. The v8 upgrade scripts that add a "
                 + "foreign key or a long unique key to them would fail halfway. Database backed up, application stopped, convert them to InnoDB "
                 + "(step 0 of the takeover in the README of plugin-liquibase) : the statements are listed by " + SQL_MYISAM_CONVERSION
                 + " . The conversion itself may fail on a table (old FULLTEXT index, key too long, AUTO_INCREMENT column not first in a key) : "
                 + "the DBA fixes it by hand. Then start again. Nothing is converted automatically. " + LIQUIBASE_ACCEPT_MYISAM_TABLES
                 + "=true only lets the startup go on with a WARN, the failure then comes later");
+    }
+
+    /**
+     * @param connection the connection
+     * @return whether liquibase never ran on the database
+     * @throws SQLException if the database cannot be read
+     */
+    private static boolean readNeverRan(Connection connection) throws SQLException
+    {
+        final String firstRunRequest = store.getProperty(SQL__FIRST_LIQUIBASE_RUN_EVER);
+        return StringUtils.isBlank(firstRunRequest) ? !hasTable(connection, changelogTableName())
+                : runQuery(connection, firstRunRequest, r -> r.getInt(1)) == 0;
+    }
+
+    /**
+     * @param connection the connection
+     * @return whether the database is empty, the liquibase tables aside
+     * @throws SQLException if the database cannot be read
+     */
+    private static boolean readEmptyDb(Connection connection) throws SQLException
+    {
+        final String emptyDbRequest = store.getProperty(SQL__EMPTY_DB);
+        return StringUtils.isBlank(emptyDbRequest) ? !hasTableBesides(connection, changelogTableName(), changelogLockTableName())
+                : runQuery(connection, emptyDbRequest, r -> r.getInt(1)) == 0;
+    }
+
+    /**
+     * Stops a takeover start on MyISAM tables (see {@link #checkMyIsamTables}) before the runner takes the changelog lock, which
+     * creates the lock table on a database that has none (LUT-36317) : such a start still writes nothing. Read only and silent : the
+     * WARNs of the other cases are logged by {@link #init(Connection)}, which runs the whole check again once the lock is held.
+     *
+     * @param connection the connection
+     * @throws SQLException if the database cannot be read
+     * @throws IllegalStateException on a takeover start, when the schema holds a MyISAM table and liquibase.accept.myisam.tables is false
+     */
+    static void checkMyIsamBeforeLock(Connection connection) throws SQLException
+    {
+        if (!isMysqlOrMariadb(connection) || propertyBoolean(LIQUIBASE_ACCEPT_MYISAM_TABLES, false))
+        {
+            return;
+        }
+        boolean takeover = readNeverRan(connection) || propertyBoolean("liquibase.migration.mode", false);
+        if (!takeover || readEmptyDb(connection))
+        {
+            return;
+        }
+        List<String> tables = myIsamTables(connection);
+        if (tables != null && !tables.isEmpty())
+        {
+            throw myIsamStop(tables);
+        }
     }
 
     /**
@@ -1095,6 +1174,12 @@ public class LiquibaseRunnerContext
      * @throws SQLException
      */
     private static <T> T runQuery(String sql, ResultSetExtractor<T> resultExtractor) throws SQLException
+    {
+        return runQuery(connection, sql, resultExtractor);
+    }
+
+    /** Same, on the given connection */
+    private static <T> T runQuery(Connection connection, String sql, ResultSetExtractor<T> resultExtractor) throws SQLException
     {
         try (Statement firstRunStatement = connection.createStatement(); ResultSet result = firstRunStatement.executeQuery(sql);)
         {

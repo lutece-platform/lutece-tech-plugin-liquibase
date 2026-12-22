@@ -208,13 +208,16 @@ public class LiquibaseRunner implements IEarlyInitializationService
                     dryRunWriter.write(SQL_PG_DRY_RUN_HEADER);
                 }
                 DryRunOutput dryRunOutput = dryRunWriter == null ? null : new DryRunOutput(dryRunWriter);
-                // PostgreSQL : the sequences do not follow the explicit ids inserted by the scripts (LUT-36235)
-                boolean bResetSequences = dryRunWriter == null && isPostgresql(connection);
-                int nExecutedBefore = bResetSequences ? PostgresqlSequences.executedChangesets(connection) : 0;
-                runChangelogs(liquibase, database, resourceAccessor, dryRunOutput);
-                if (bResetSequences)
+                try (ChangelogLockService.RunLock runLock = lockForRun(connection, database, dryRunWriter == null))
                 {
-                    PostgresqlSequences.afterRun(connection, nExecutedBefore);
+                    // PostgreSQL : the sequences do not follow the explicit ids inserted by the scripts (LUT-36235)
+                    boolean bResetSequences = dryRunWriter == null && isPostgresql(connection);
+                    int nExecutedBefore = bResetSequences ? PostgresqlSequences.executedChangesets(connection) : 0;
+                    runChangelogs(liquibase, database, resourceAccessor, dryRunOutput);
+                    if (bResetSequences)
+                    {
+                        PostgresqlSequences.afterRun(connection, nExecutedBefore);
+                    }
                 }
                 if (dryRunOutput != null)
                 {
@@ -233,9 +236,38 @@ public class LiquibaseRunner implements IEarlyInitializationService
     }
 
     /**
+     * Takes the changelog lock for the whole run (LUT-36317) : every read of the state of the database (context, pre-execution scripts,
+     * executed changesets) and every write of the run (updates, changelog sync, datastore, sequences) is done while it is held, so that
+     * instances started together on the same database run one after the other, each one on the state the previous one left. Liquibase
+     * alone takes the lock of an update after it has parsed the changelog, and the parsing creates DATABASECHANGELOG when it is missing :
+     * on an empty database, the second instance failed on "Table 'DATABASECHANGELOG' already exists".
+     *
+     * The dry run takes no lock : it writes nothing to the database, the lock statements of liquibase go to its output as before.
+     *
+     * @param connection the connection
+     * @param database   the liquibase database wrapping the connection
+     * @param bApply     false for a dry run
+     * @return the lock, to close at the end of the run
+     * @throws Exception if the lock cannot be taken, or on a takeover start stopped on MyISAM tables
+     */
+    static ChangelogLockService.RunLock lockForRun(Connection connection, Database database, boolean bApply) throws Exception
+    {
+        if (!bApply)
+        {
+            return () -> {
+            };
+        }
+        // a takeover start stopped on MyISAM tables writes nothing, not even the lock table (LUT-36055)
+        LiquibaseRunnerContext.checkMyIsamBeforeLock(connection);
+        ChangelogLockService.RunLock runLock = ChangelogLockService.lockForRun(database);
+        AppLogService.info("LiquibaseRunner holds the lock of " + ChangelogLockService.lockTableName(database) + " until the end of the run");
+        return runLock;
+    }
+
+    /**
      * Runs the changelogs on the database : pre-execution scripts, main changelog, changelog sync of the upgrade scripts the
      * installed schema holds, then the datastore update (component versions, last run script types, upgradesSynced keys).
-     * Closes nothing.
+     * Closes nothing. Called with the changelog lock held for the whole run (see {@link #lockForRun}), apart from the dry run.
      *
      * The three runs share the same Database instance : liquibase caches its changelog history and lock services per
      * Database, and two instances wrapping the same JDBC connection are equal, so a second instance would get the service
