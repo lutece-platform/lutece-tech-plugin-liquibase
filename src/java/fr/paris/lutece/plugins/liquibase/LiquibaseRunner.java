@@ -135,6 +135,11 @@ public class LiquibaseRunner implements IEarlyInitializationService
                 execute(connection, database, resourceAccessor, dryRunFile);
             } catch (Throwable e)
             {
+                if (ShutdownSignal.isStop(e))
+                {
+                    AppLogService.info("LiquibaseRunner stopped : the server is stopping, the next start goes on with the remaining changesets");
+                    throw new RuntimeException("LiquibaseRunner stopped : the server is stopping");
+                }
                 String strReason = failureReason(e);
                 AppLogService.error("LiquibaseRunner failed : " + strReason, e);
                 throw new RuntimeException("LiquibaseRunner failed stopping startup process : " + strReason);
@@ -234,7 +239,9 @@ public class LiquibaseRunner implements IEarlyInitializationService
                     dryRunWriter.write(SQL_PG_DRY_RUN_HEADER);
                 }
                 DryRunOutput dryRunOutput = dryRunWriter == null ? null : new DryRunOutput(dryRunWriter);
-                try (ChangelogLockService.RunLock runLock = lockForRun(connection, database, dryRunWriter == null))
+                // closed after the lock : a server that is stopping waits until the lock is given back
+                try (ShutdownSignal signal = ShutdownSignal.open();
+                        ChangelogLockService.RunLock runLock = lockForRun(connection, database, dryRunWriter == null))
                 {
                     // PostgreSQL : the sequences do not follow the explicit ids inserted by the scripts (LUT-36235)
                     boolean bResetSequences = dryRunWriter == null && isPostgresql(connection);
@@ -321,6 +328,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
             AppLogService.info("LiquibaseRunner applying database changes");
             AppLogService.info("LiquibaseRunner enable migration mode   : " + LiquibaseRunnerContext.isEnableMigrationMode() );
             runPrerunScripts(database, resourceAccessor, null);
+            liquibase.setChangeExecListener(new RunGuard());
             liquibase.update(new Contexts());
         }
         LiquibaseRunnerContext.reportRefused();
@@ -379,6 +387,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
         }
         else
         {
+            preliminary.setChangeExecListener(new RunGuard());
             preliminary.update(new Contexts());
         }
     }

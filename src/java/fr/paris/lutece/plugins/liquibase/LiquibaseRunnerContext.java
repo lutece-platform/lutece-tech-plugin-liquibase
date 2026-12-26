@@ -569,6 +569,19 @@ public class LiquibaseRunnerContext
         return info.isTheme() || !CORE_PLUGIN_NAME.equals(info.getPlugin()) || coreCreatedByLiquibase;
     }
 
+    /**
+     * Tells whether the installation of the core stopped in the middle (server stopped, run killed) : DATABASECHANGELOG records its
+     * create script and the core has no version, which is stored at the end of a run. Its create and init scripts must be given to
+     * liquibase again, which runs the changesets it does not know : without them the core tables or their data are missing for good.
+     *
+     * @param info the SQL path info
+     * @return true for a core whose installation did not end
+     */
+    public static boolean isCoreInstallInterrupted(SqlPathInfo info)
+    {
+        return !info.isTheme() && CORE_PLUGIN_NAME.equals(info.getPlugin()) && !liquibaseNeverRan && coreCreatedByLiquibase && !hasStoredVersion(info);
+    }
+
     private static boolean coreCreateRecorded()
     {
         try

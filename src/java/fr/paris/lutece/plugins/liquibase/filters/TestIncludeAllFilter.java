@@ -105,9 +105,10 @@ public class TestIncludeAllFilter implements IncludeAllFilter
                     {
                         // DB exists, never ran liquibase => consider it's a migration
                         include = false;
-                    } else if (alreadyInstalledVersion == null)
+                    } else if (alreadyInstalledVersion == null || LiquibaseRunnerContext.isCoreInstallInterrupted(info))
                     {
-                        // DB exists, liquibase already ran, but no version => that's a new plugin we're installing
+                        // DB exists, liquibase already ran, but no version => that's a new plugin we're installing, or an installation
+                        // stopped in the middle : liquibase runs the changesets it does not know
                         include = info.isCreate();
                         if(include)
                         {

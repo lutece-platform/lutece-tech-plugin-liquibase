@@ -44,6 +44,7 @@ public class ChangelogLockServiceTest
     {
         System.clearProperty( ChangelogLockService.LIQUIBASE_LOCK_WAIT );
         System.clearProperty( POLL_RATE );
+        ShutdownSignal.reset( );
         LiquibaseContextFixture.restore( );
     }
 
@@ -251,6 +252,97 @@ public class ChangelogLockServiceTest
         assertTrue( reason.contains( "INSERT INTO not_there VALUES (1)" ), reason );
         assertFalse( reason.contains( "\n" ), reason );
         assertEquals( "java.lang.IllegalStateException", LiquibaseRunner.failureReason( new IllegalStateException( ) ) );
+    }
+
+    /** @return the connection, running an action just before it executes a statement that starts with a text */
+    private static Connection onStatement( Connection connection, String start, Runnable action )
+    {
+        ClassLoader loader = ChangelogLockServiceTest.class.getClassLoader( );
+        return (Connection) java.lang.reflect.Proxy.newProxyInstance( loader, new Class<?> [ ] {
+                Connection.class
+        }, ( proxy, method, args ) -> {
+            Object result = call( connection, method, args );
+            if ( !"createStatement".equals( method.getName( ) ) )
+            {
+                return result;
+            }
+            return java.lang.reflect.Proxy.newProxyInstance( loader, new Class<?> [ ] {
+                    Statement.class
+            }, ( statement, statementMethod, statementArgs ) -> {
+                if ( statementArgs != null && statementArgs [0] instanceof String && ( (String) statementArgs [0] ).startsWith( start ) )
+                {
+                    action.run( );
+                }
+                return call( result, statementMethod, statementArgs );
+            } );
+        } );
+    }
+
+    private static Object call( Object target, java.lang.reflect.Method method, Object [ ] args ) throws Throwable
+    {
+        try
+        {
+            return method.invoke( target, args );
+        }
+        catch( java.lang.reflect.InvocationTargetException e )
+        {
+            throw e.getCause( );
+        }
+    }
+
+    /** the stop of the server, received by a run while it executes a changeset */
+    private static void stopServer( )
+    {
+        ShutdownSignal.onShutdown( new java.util.concurrent.CountDownLatch( 0 ) );
+    }
+
+    @Test
+    public void stopOfTheServerEndsTheRunBetweenTwoChangesetsAndTheNextStartGoesOn( ) throws Exception
+    {
+        Database database = site( "lockstop" );
+        Files.write( _site.resolve( "sql/create_db_lutece_core.sql" ),
+                ( "--liquibase formatted sql\n--changeset core:1\nCREATE TABLE core_t (id INT);\n"
+                        + "--changeset core:2\nCREATE TABLE core_u (id INT);\nINSERT INTO core_u VALUES (1);\n"
+                        + "--changeset core:3\nCREATE TABLE core_v (id INT);\n" ).getBytes( StandardCharsets.UTF_8 ) );
+        Connection connection = onStatement( ( (JdbcConnection) database.getConnection( ) ).getUnderlyingConnection( ), "CREATE TABLE core_u",
+                ChangelogLockServiceTest::stopServer );
+        database.setConnection( new JdbcConnection( connection ) );
+        Exception stopped = assertThrows( Exception.class,
+                ( ) -> LiquibaseRunner.execute( connection, database, new DirectoryResourceAccessor( _site ), (java.io.Writer) null ) );
+        assertTrue( ShutdownSignal.isStop( stopped ), String.valueOf( stopped ) );
+
+        Database next = database( "lockstop" );
+        assertEquals( Boolean.FALSE, lockRow( next, "LOCKED" ), "the lock is given back" );
+        assertEquals( 2, rows( next, "DATABASECHANGELOG" ), "the changeset in progress is recorded, the next one did not start" );
+        assertEquals( 1, rows( next, "core_u" ), "the changeset in progress ran to its end" );
+        assertEquals( null, LiquibaseContextFixture.DATASTORE.get( "core.plugins.status.core.version" ), "the run is not complete" );
+
+        ShutdownSignal.reset( );
+        LiquibaseRunnerContext.initState( false, false, true, true, false, false );
+        Connection nextConnection = ( (JdbcConnection) next.getConnection( ) ).getUnderlyingConnection( );
+        LiquibaseRunner.execute( nextConnection, next, new DirectoryResourceAccessor( _site ), (java.io.Writer) null );
+        Database check = database( "lockstop" );
+        assertEquals( 3, rows( check, "DATABASECHANGELOG" ), "the next start ran the remaining changeset only" );
+        assertEquals( 0, rows( check, "core_v" ) );
+        assertEquals( "8.0.0", LiquibaseContextFixture.DATASTORE.get( "core.plugins.status.core.version" ), "the run completed" );
+        check.close( );
+    }
+
+    @Test
+    public void stopOfTheServerEndsTheWaitForTheLock( ) throws Exception
+    {
+        Database database = database( "lockstopwait" );
+        killedRun( database );
+        stopServer( );
+        ChangelogLockService service = new ChangelogLockService( );
+        service.setDatabase( database );
+        try ( LogCapture log = new LogCapture( "lutece.init" ) )
+        {
+            assertThrows( ShutdownSignal.RunStoppedException.class, service::waitForLock );
+            assertFalse( log.text( ).contains( "could not acquire" ), log.text( ) );
+        }
+        assertEquals( HOLDER, lockRow( database, "LOCKEDBY" ), "the lock of the other instance is untouched" );
+        database.close( );
     }
 
     @Test

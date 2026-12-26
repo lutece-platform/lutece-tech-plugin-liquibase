@@ -356,7 +356,8 @@ public class TestIncludeAllFilterTest
         // a run stopped before storing the versions : the absent core version reads as Integer.MAX_VALUE
         existingDb( true, true, "1.1.0-SNAPSHOT" );
         PluginMeta.getPluginsMeta( ).put( "core", "8.0.1-SNAPSHOT" );
-        assertFalse( _filter.include( "sql/create_db_lutece_core.sql" ) );
+        assertTrue( _filter.include( "sql/create_db_lutece_core.sql" ), "liquibase runs the changesets the stopped installation did not reach" );
+        assertTrue( _filter.include( "sql/init_db_lutece_core.sql" ) );
         assertFalse( _filter.include( "sql/upgrade/update_db_lutece_core-8.0.0-8.0.1.sql" ) );
         assertTrue( _syncFilter.include( "sql/upgrade/update_db_lutece_core-8.0.0-8.0.1.sql" ) );
     }
@@ -368,6 +369,7 @@ public class TestIncludeAllFilterTest
         existingDb( true, true, "1.1.0-SNAPSHOT" );
         LiquibaseContextFixture.coreCreatedByLiquibase( false );
         PluginMeta.getPluginsMeta( ).put( "core", "8.1.0-SNAPSHOT" );
+        assertFalse( _filter.include( "sql/create_db_lutece_core.sql" ), "the create script would drop the tables of the v7 database" );
         assertFalse( _filter.include( "sql/upgrade/update_db_lutece_core-7.9.9-8.0.0.sql" ) );
         assertFalse( _syncFilter.include( "sql/upgrade/update_db_lutece_core-7.9.9-8.0.0.sql" ), "the takeover must still run it" );
         assertTrue( _filter.include( CREATE ), "a plugin without version is still a new plugin" );

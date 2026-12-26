@@ -110,6 +110,8 @@ public class ChangelogLockService extends StandardLockService
             }
             return true;
         }
+        // the server is stopping : neither start a run nor go on waiting for the lock
+        ShutdownSignal.check( );
         boolean bAcquired = super.acquireLock( );
         if ( bAcquired )
         {
