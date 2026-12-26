@@ -46,6 +46,7 @@
 					<tr><td><code>liquibase.analytics.enabled</code></td><td>Enable sending analytics to Liquibase</td><td>false</td></tr>
 					<tr><td><code>liquibase.sql.logLevel</code></td><td>Set log level for SQL output (OFF, SEVERE, WARNING, INFO, CONFIG, FINE, FINER, FINEST, ALL, DEBUG)</td><td>DEBUG</td></tr>
 				</table>
+				<p>The runner writes its milestones at the INFO level on the <code>lutece.init</code> logger: the database at the start, then one line at the end with the duration, the number of changesets executed or recorded without being executed, and the number of files included. The decision taken on each SQL file is at the DEBUG level on the <code>lutece.init.liquibase</code> logger: on Open Liberty, <code>lutece.init.liquibase=fine</code> in the trace specification gives it back. The URL of the database is not written.</p>
 			</subsection>
 			<subsection name="Migration Mode">
 				<table>

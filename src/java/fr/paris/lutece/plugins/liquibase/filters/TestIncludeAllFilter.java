@@ -2,6 +2,7 @@ package fr.paris.lutece.plugins.liquibase.filters;
 
 import java.sql.SQLException;
 
+import fr.paris.lutece.plugins.liquibase.LiquibaseLog;
 import fr.paris.lutece.plugins.liquibase.LiquibaseRunnerContext;
 import fr.paris.lutece.plugins.liquibase.PluginMeta;
 import fr.paris.lutece.portal.service.util.AppLogService;
@@ -45,7 +46,7 @@ public class TestIncludeAllFilter implements IncludeAllFilter
             include = false;
         } else
         {
-            AppLogService.debug("LiquibaseRunner testing file with info " + info);
+            LiquibaseLog.DETAILS.debug("LiquibaseRunner testing file with info {}", info);
             final String pluginName = info.getFullPluginName();
             final String componentName = info.isTheme() ? info.getTheme() : pluginName;
             // LUT-33232 : resolve the declared version BEFORE deciding anything.
@@ -160,7 +161,8 @@ public class TestIncludeAllFilter implements IncludeAllFilter
                 LiquibaseRunnerContext.setComponentVersion(componentName, declaredVersion, info.isTheme());
             }
         }
-        AppLogService.info("LiquibaseRunner : file {} {}included", changeLogPath, include ? "" : "NOT ");
+        LiquibaseRunnerContext.recordExamined();
+        LiquibaseLog.DETAILS.debug("LiquibaseRunner : file {} {}included", changeLogPath, include ? "" : "NOT ");
         if (include)
         {
             LiquibaseRunnerContext.recordIncluded(changeLogPath);
@@ -196,7 +198,7 @@ public class TestIncludeAllFilter implements IncludeAllFilter
         catch (RuntimeException e)
         {
             // an unparseable declared version is reported by the version checks of the run
-            AppLogService.debug("LiquibaseRunner : declared version " + declaredVersion + " of " + componentName + " not comparable", e);
+            LiquibaseLog.DETAILS.debug("LiquibaseRunner : declared version " + declaredVersion + " of " + componentName + " not comparable", e);
         }
     }
 

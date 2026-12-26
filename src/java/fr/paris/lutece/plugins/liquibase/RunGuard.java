@@ -65,6 +65,7 @@ class RunGuard extends AbstractChangeExecListener
             // failOnError:false, or a last change that liquibase skips : the run goes on
             StartedChangesets.finished( database, changeSet );
         }
+        LiquibaseRunnerContext.recordChangeset( execType );
         if ( execType != ExecType.FAILED )
         {
             ChangelogLockService.changesetRecorded( database, changeSet );

@@ -26,6 +26,7 @@ import fr.paris.lutece.portal.service.util.AppPropertiesService;
 import fr.paris.lutece.utils.sql.PluginVersion;
 import fr.paris.lutece.utils.sql.SqlPathInfo;
 import liquibase.GlobalConfiguration;
+import liquibase.changelog.ChangeSet;
 
 /**
  * Static context holder for shared data during a liquibase run.
@@ -142,6 +143,7 @@ public class LiquibaseRunnerContext
         upgradeSyncs.clear();
         fullySynced.clear();
         includedFiles.clear();
+        resetCounts();
         syncedFiles.clear();
         refusedFiles.clear();
         refusedByComponent.clear();
@@ -149,7 +151,7 @@ public class LiquibaseRunnerContext
         liquibaseNeverRan = readNeverRan(connection);
         emptyDb = readEmptyDb(connection);
         coreCreatedByLiquibase = !liquibaseNeverRan && coreCreateRecorded();
-        AppLogService.info("LiquibaseRunnerContext liquibaseNeverRan : {} , emptyDb : {} , coreCreatedByLiquibase : {}", liquibaseNeverRan, emptyDb,
+        LiquibaseLog.DETAILS.info("LiquibaseRunnerContext liquibaseNeverRan : {} , emptyDb : {} , coreCreatedByLiquibase : {}", liquibaseNeverRan, emptyDb,
                 coreCreatedByLiquibase);
         if (isMysqlOrMariadb(connection))
         {
@@ -382,6 +384,7 @@ public class LiquibaseRunnerContext
         upgradeSyncs.clear();
         fullySynced.clear();
         includedFiles.clear();
+        resetCounts();
         syncedFiles.clear();
         refusedFiles.clear();
         refusedByComponent.clear();
@@ -395,13 +398,10 @@ public class LiquibaseRunnerContext
      */
     static void close()
     {
-      AppLogService.info("LiquibaseRunner summary : {} file(s) included in the update, {} upgrade file(s) given to the changelog sync",
-              includedFiles.size(), syncedFiles.size());
-     
       if(isEnableMigrationMode())
      {
 
-        AppLogService.info("LiquibaseRunnerContext migration mode enabled update plugin version  in core datastore without running liquibase scripts");
+        LiquibaseLog.MILESTONES.info("LiquibaseRunnerContext migration mode enabled update plugin version  in core datastore without running liquibase scripts");
          PluginMeta.getPluginsMeta().entrySet().stream().forEach(entry -> LiquibaseRunnerContext.setComponentVersion(entry.getKey(), entry.getValue(), false));
 
      }
@@ -412,7 +412,7 @@ public class LiquibaseRunnerContext
           {
               clearMigrationModeVersions();
           }
-          AppLogService.info(" updating datastore with plugins version and theme versions");
+          LiquibaseLog.DETAILS.debug("LiquibaseRunner updating the versions of the plugins and of the themes in the datastore");
           // the version keys last : a stop in the middle must not leave a version without its lastRunScriptType and upgradesSynced
           // keys, the component would then never be synchronized ; without its version, the next run starts it over
           entries.stream().sorted(Comparator.comparing((DatastoreEntry entry) -> entry.key.endsWith(VERSION_SUFFIX)))
@@ -423,7 +423,7 @@ public class LiquibaseRunnerContext
      }
      else 
      {
-         AppLogService.info("LiquibaseRunnerContext dry run enabled, not updating datastore with plugin versions");
+         LiquibaseLog.MILESTONES.info("LiquibaseRunnerContext dry run enabled, not updating datastore with plugin versions");
      }
 
     }
@@ -856,6 +856,12 @@ public class LiquibaseRunnerContext
 
     /** files included by the main changelog filter in this run (included, not necessarily executed) */
     private static final List<String> includedFiles = new ArrayList<>();
+    /** number of files examined by the main changelog filter in this run */
+    private static int nExaminedFiles;
+    /** changesets executed by this run */
+    private static int nExecutedChangesets;
+    /** changesets recorded by this run without being executed, their precondition not being met */
+    private static int nMarkedRanChangesets;
     /** upgrade files given to the changelog sync in this run */
     private static final List<String> syncedFiles = new ArrayList<>();
     /** upgrade files targeting the installed snapshot or unstable version, refused because their component was never synchronized */
@@ -941,6 +947,44 @@ public class LiquibaseRunnerContext
     public static void recordIncluded(String path)
     {
         includedFiles.add(path);
+    }
+
+    /** Counts a file examined by the main changelog filter */
+    public static void recordExamined()
+    {
+        nExaminedFiles++;
+    }
+
+    /**
+     * Counts a changeset the run is done with
+     *
+     * @param execType what liquibase did with it
+     */
+    static void recordChangeset(ChangeSet.ExecType execType)
+    {
+        if (execType == ChangeSet.ExecType.EXECUTED || execType == ChangeSet.ExecType.RERAN)
+        {
+            nExecutedChangesets++;
+        }
+        else if (execType == ChangeSet.ExecType.MARK_RAN)
+        {
+            nMarkedRanChangesets++;
+        }
+    }
+
+    /** @return what the run did, on one line. The changesets are not counted in a dry run, which executes none */
+    static String summary()
+    {
+        return (isDryRun() ? "dry run" : nExecutedChangesets + " changeset(s) executed, " + nMarkedRanChangesets
+                + " recorded without being executed (precondition not met)") + ", " + includedFiles.size() + " file(s) included out of "
+                + nExaminedFiles + ", " + syncedFiles.size() + " upgrade file(s) given to the changelog sync";
+    }
+
+    private static void resetCounts()
+    {
+        nExaminedFiles = 0;
+        nExecutedChangesets = 0;
+        nMarkedRanChangesets = 0;
     }
 
     /**

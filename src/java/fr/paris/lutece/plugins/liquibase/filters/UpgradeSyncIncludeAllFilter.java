@@ -1,5 +1,6 @@
 package fr.paris.lutece.plugins.liquibase.filters;
 
+import fr.paris.lutece.plugins.liquibase.LiquibaseLog;
 import fr.paris.lutece.plugins.liquibase.LiquibaseRunnerContext;
 import fr.paris.lutece.portal.service.util.AppLogService;
 import fr.paris.lutece.utils.sql.SqlPathInfo;
@@ -30,7 +31,7 @@ public class UpgradeSyncIncludeAllFilter implements IncludeAllFilter
         boolean include = info != null && LiquibaseRunnerContext.isUpgradeSyncTarget(info);
         if (include)
         {
-            AppLogService.info("LiquibaseRunner : upgrade file {} covered by the installed schema, its changesets are marked as executed", changeLogPath);
+            LiquibaseLog.DETAILS.debug("LiquibaseRunner : upgrade file {} covered by the installed schema, its changesets are marked as executed", changeLogPath);
             LiquibaseRunnerContext.recordSynced(changeLogPath);
         }
         return include;

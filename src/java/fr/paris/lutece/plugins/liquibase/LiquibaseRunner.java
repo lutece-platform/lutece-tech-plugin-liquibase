@@ -71,7 +71,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
 
         if (!enabledAtStartup)
         {
-            AppLogService.info("LiquibaseRunner not enabled at startup");
+            LiquibaseLog.MILESTONES.info("LiquibaseRunner not enabled at startup");
         }else if ( !readyToRun  && safeRunEnabled )
         {
             AppLogService.error("LiquibaseRunner not ready to run stopping startup process");
@@ -86,7 +86,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
                 AppLogService.error("LiquibaseRunner files not managed by liquibase are {}" ,liquibaseFileErrors );
             }
 
-            AppLogService.info("LiquibaseRunner starting");
+            final long startedAt = System.nanoTime();
             try
             {
                 PluginMeta.preloadMeta();// load plugin versions from XML files
@@ -101,6 +101,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
                 try
                 {
                     database = DatabaseFactory.getInstance().findCorrectDatabaseImplementation(new JdbcConnection(connection));
+                    LiquibaseLog.MILESTONES.info("LiquibaseRunner starting on {} {}", database.getDatabaseProductName(), database.getDatabaseProductVersion());
                     InputStream buildProperties = getClass().getResourceAsStream("/sql/build.properties");
                     SqlRegexpHelper helper = null;
                     // build.properties is present only if the war was built without SQL processing
@@ -108,8 +109,10 @@ public class LiquibaseRunner implements IEarlyInitializationService
                     if (buildProperties != null)
                     {
                         String url = database.getConnection().getURL();
-                        AppLogService.info("LiquibaseRunner. Determining target database from connection URL : " + url);
-                        helper = new SqlRegexpHelper(() -> buildProperties, SqlRegexpHelper.findDbName(url));
+                        String dbName = SqlRegexpHelper.findDbName(url);
+                        // not the URL : its parameters may hold a password
+                        LiquibaseLog.DETAILS.debug("LiquibaseRunner : SQL files adapted at run time to the target database {}", dbName);
+                        helper = new SqlRegexpHelper(() -> buildProperties, dbName);
                     }
                     //System.setProperty("liquibase.shouldSendAnalytics", "false");
                     System.setProperty("liquibase.analytics.enabled", AppPropertiesService.getProperty(ANALYTICS_ENABLED, "false"));
@@ -130,7 +133,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
                 if( enabledDryRun )
                 {
                     String dryRunOutputFile = AppPropertiesService.getProperty(DRY_RUN_OUTPUT_FILE, "WEB-INF/plugins/liquibase/liquibase-dryrun.sql");
-                    AppLogService.info("LiquibaseRunner running in dry run mode. Output file : " + dryRunOutputFile);
+                    LiquibaseLog.MILESTONES.info("LiquibaseRunner running in dry run mode. Output file : {}", dryRunOutputFile);
                     dryRunFile = () -> new OutputStreamWriter(new FileOutputStream( dryRunOutputFile.startsWith("/") ? dryRunOutputFile : AppPathService.getAbsolutePathFromRelativePath("/" + dryRunOutputFile), false), StandardCharsets.UTF_8);
                 }
                 execute(connection, database, resourceAccessor, dryRunFile);
@@ -138,14 +141,14 @@ public class LiquibaseRunner implements IEarlyInitializationService
             {
                 if (ShutdownSignal.isStop(e))
                 {
-                    AppLogService.info("LiquibaseRunner stopped : the server is stopping, the next start goes on with the remaining changesets");
+                    LiquibaseLog.MILESTONES.info("LiquibaseRunner stopped : the server is stopping, the next start goes on with the remaining changesets");
                     throw new RuntimeException("LiquibaseRunner stopped : the server is stopping");
                 }
                 String strReason = failureReason(e);
                 AppLogService.error("LiquibaseRunner failed : " + strReason, e);
                 throw new RuntimeException("LiquibaseRunner failed stopping startup process : " + strReason);
             }
-            AppLogService.info("LiquibaseRunner ended");
+            LiquibaseLog.MILESTONES.info("LiquibaseRunner ended in {} ms : {}", (System.nanoTime() - startedAt) / 1_000_000, LiquibaseRunnerContext.summary());
         }
     }
 
@@ -277,7 +280,9 @@ public class LiquibaseRunner implements IEarlyInitializationService
         {
             if (!allWentWell)
                 throw dbe;
-            AppLogService.info("LiquibaseRunner : closing the connection failed after a successful run, ignored : " + dbe.getMessage());
+            // everything is committed and the lock is given back. Expected on a pool that gives a closed connection back at once : liquibase
+            // and the database close the same connection one after the other, and the second one fails on "Connection is closed"
+            LiquibaseLog.DETAILS.debug("LiquibaseRunner : closing the connection failed after a successful run, ignored", dbe);
         }
     }
 
@@ -306,7 +311,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
         // a takeover start stopped on MyISAM tables writes nothing, not even the lock table (LUT-36055)
         LiquibaseRunnerContext.checkMyIsamBeforeLock(connection);
         ChangelogLockService.RunLock runLock = ChangelogLockService.lockForRun(database);
-        AppLogService.info("LiquibaseRunner holds the lock of " + ChangelogLockService.lockTableName(database) + " until the end of the run");
+        LiquibaseLog.DETAILS.debug("LiquibaseRunner holds the lock of {} until the end of the run", ChangelogLockService.lockTableName(database));
         return runLock;
     }
 
@@ -338,8 +343,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
         }
         else
         {
-            AppLogService.info("LiquibaseRunner applying database changes");
-            AppLogService.info("LiquibaseRunner enable migration mode   : " + LiquibaseRunnerContext.isEnableMigrationMode() );
+            LiquibaseLog.DETAILS.debug("LiquibaseRunner applying database changes, migration mode : {}", LiquibaseRunnerContext.isEnableMigrationMode());
             runPrerunScripts(database, resourceAccessor, null);
             liquibase.setChangeExecListener(new RunGuard());
             liquibase.update(new Contexts());
@@ -366,7 +370,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
         {
             return;
         }
-        AppLogService.info("LiquibaseRunner marking as executed the upgrade scripts covered by the installed schema of {}", LiquibaseRunnerContext.upgradeSyncKeys());
+        LiquibaseLog.MILESTONES.info("LiquibaseRunner marking as executed the upgrade scripts covered by the installed schema of {}", LiquibaseRunnerContext.upgradeSyncKeys());
         Liquibase sync = new Liquibase("db/changelog-sync.xml", resourceAccessor, database);
         if (dryRunWriter != null)
         {
@@ -394,7 +398,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
         {
             return;
         }
-        AppLogService.info("LiquibaseRunner executing prerun_db scripts before the main changelog");
+        LiquibaseLog.MILESTONES.info("LiquibaseRunner executing prerun_db scripts before the main changelog");
         Liquibase preliminary = new Liquibase("db/changelog-pre.xml", resourceAccessor, database);
         if (dryRunWriter != null)
         {

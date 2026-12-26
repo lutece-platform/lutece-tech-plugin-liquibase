@@ -64,6 +64,11 @@ public class LiquibaseRunnerExecuteTest
         }
         Files.createDirectories( _site.resolve( "sql" ) );
         Files.write( _site.resolve( "sql/create_db_lutece_core.sql" ), coreCreate.getBytes( StandardCharsets.UTF_8 ) );
+        return database( name );
+    }
+
+    private static ClosedByThePool database( String name ) throws Exception
+    {
         LiquibaseContextFixture.reset( false, true, true, true, false, false );
         PluginMeta.getPluginsMeta( ).put( "core", "8.0.0" );
         Connection connection = DriverManager.getConnection( "jdbc:hsqldb:mem:" + name, "SA", "" );
@@ -80,6 +85,36 @@ public class LiquibaseRunnerExecuteTest
         LiquibaseRunner.execute( connection, database, new DirectoryResourceAccessor( _site ), (java.io.Writer) null );
         assertEquals( "8.0.0", LiquibaseContextFixture.DATASTORE.get( "core.plugins.status.core.version" ), "the run completed" );
         assertEquals( 2, database._closes, "closed by liquibase, then by the caller" );
+    }
+
+    @Test
+    public void summaryCountsWhatTheRunDid( ) throws Exception
+    {
+        ClosedByThePool database = site( "summary", "--liquibase formatted sql\n--changeset core:1\nCREATE TABLE core_t (id INT);\n--changeset core:2\n"
+                + "--preconditions onFail:MARK_RAN\n--precondition-sql-check expectedResult:1 SELECT COUNT(*) FROM core_t\nCREATE TABLE core_u (id INT);\n" );
+        Connection connection = ( (JdbcConnection) database.getConnection( ) ).getUnderlyingConnection( );
+        LiquibaseRunner.execute( connection, database, new DirectoryResourceAccessor( _site ), (java.io.Writer) null );
+        assertEquals( "1 changeset(s) executed, 1 recorded without being executed (precondition not met), 1 file(s) included out of 1, "
+                + "0 upgrade file(s) given to the changelog sync", LiquibaseRunnerContext.summary( ) );
+    }
+
+    @Test
+    public void detailsOfTheFilesAreDebugOnTheirOwnLogger( ) throws Exception
+    {
+        ClosedByThePool database = site( "details", "--liquibase formatted sql\n--changeset core:1\nCREATE TABLE core_t (id INT);\n" );
+        Connection connection = ( (JdbcConnection) database.getConnection( ) ).getUnderlyingConnection( );
+        try ( LogCapture info = new LogCapture( "lutece.init.liquibase", org.apache.logging.log4j.Level.INFO ) )
+        {
+            LiquibaseRunner.execute( connection, database, new DirectoryResourceAccessor( _site ), (java.io.Writer) null );
+            assertEquals( false, info.text( ).contains( "create_db_lutece_core.sql" ), info.text( ) );
+        }
+        ClosedByThePool second = database( "details2" );
+        Connection connection2 = ( (JdbcConnection) second.getConnection( ) ).getUnderlyingConnection( );
+        try ( LogCapture debug = new LogCapture( "lutece.init.liquibase", org.apache.logging.log4j.Level.DEBUG ) )
+        {
+            LiquibaseRunner.execute( connection2, second, new DirectoryResourceAccessor( _site ), (java.io.Writer) null );
+            org.junit.jupiter.api.Assertions.assertTrue( debug.text( ).contains( "create_db_lutece_core.sql included" ), debug.text( ) );
+        }
     }
 
     @Test

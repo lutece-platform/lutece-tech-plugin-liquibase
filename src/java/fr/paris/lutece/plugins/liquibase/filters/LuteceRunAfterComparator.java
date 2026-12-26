@@ -7,6 +7,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 
+import fr.paris.lutece.plugins.liquibase.LiquibaseLog;
 import fr.paris.lutece.plugins.liquibase.PluginMeta;
 import fr.paris.lutece.portal.service.util.AppLogService;
 import fr.paris.lutece.utils.sql.RunAfterOrdering;
@@ -52,7 +53,7 @@ public class LuteceRunAfterComparator implements Comparator<String>
         @Override
         public void info(String message)
         {
-            AppLogService.info(LOG_PREFIX + message);
+            LiquibaseLog.DETAILS.debug(LOG_PREFIX + message);
         }
 
         @Override

@@ -102,14 +102,14 @@ final class PostgresqlSequences
         int nAfter = executedChangesets(connection);
         if (nBefore >= 0 && nAfter >= 0 && nAfter <= nBefore)
         {
-            AppLogService.debug("LiquibaseRunner : no changeset executed, the PostgreSQL sequences are not checked");
+            LiquibaseLog.DETAILS.debug("LiquibaseRunner : no changeset executed, the PostgreSQL sequences are not checked");
             return List.of();
         }
         try
         {
             List<String> listReset = reset(connection);
-            AppLogService.info("LiquibaseRunner : {} PostgreSQL sequence(s) moved to the greatest id of their column", listReset.size());
-            AppLogService.debug("LiquibaseRunner : PostgreSQL sequences moved : {}", listReset);
+            LiquibaseLog.DETAILS.info("LiquibaseRunner : {} PostgreSQL sequence(s) moved to the greatest id of their column", listReset.size());
+            LiquibaseLog.DETAILS.debug("LiquibaseRunner : PostgreSQL sequences moved : {}", listReset);
             return listReset;
         }
         catch (SQLException e)

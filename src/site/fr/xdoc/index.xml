@@ -46,6 +46,7 @@
 					<tr><td><code>liquibase.analytics.enabled</code></td><td>Activer l'envoi d'analytiques à Liquibase</td><td>false</td></tr>
 					<tr><td><code>liquibase.sql.logLevel</code></td><td>Définir le niveau de journalisation pour la sortie SQL (OFF, SEVERE, WARNING, INFO, CONFIG, FINE, FINER, FINEST, ALL, DEBUG)</td><td>DEBUG</td></tr>
 				</table>
+				<p>Le plugin écrit ses étapes au niveau INFO sur le logger <code>lutece.init</code> : la base de données au démarrage, puis une ligne à la fin avec la durée, le nombre de changesets exécutés ou enregistrés sans être exécutés, et le nombre de fichiers inclus. La décision prise pour chaque fichier SQL est au niveau DEBUG sur le logger <code>lutece.init.liquibase</code> : sur Open Liberty, <code>lutece.init.liquibase=fine</code> dans la spécification de trace la fait réapparaître. L'URL de la base n'est pas écrite.</p>
 			</subsection>
 			<subsection name="Mode de migration">
 				<table>
