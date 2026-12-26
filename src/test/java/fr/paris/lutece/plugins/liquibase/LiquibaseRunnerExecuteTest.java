@@ -82,9 +82,28 @@ public class LiquibaseRunnerExecuteTest
     {
         ClosedByThePool database = site( "closeok", "--liquibase formatted sql\n--changeset core:1\nCREATE TABLE core_t (id INT);\n" );
         Connection connection = ( (JdbcConnection) database.getConnection( ) ).getUnderlyingConnection( );
-        LiquibaseRunner.execute( connection, database, new DirectoryResourceAccessor( _site ), (java.io.Writer) null );
+        try ( LogCapture log = new LogCapture( ) )
+        {
+            LiquibaseRunner.execute( connection, database, new DirectoryResourceAccessor( _site ), (java.io.Writer) null );
+            org.junit.jupiter.api.Assertions.assertTrue( log.text( ).contains( "closing the connection failed after a successful run" ), log.text( ) );
+        }
         assertEquals( "8.0.0", LiquibaseContextFixture.DATASTORE.get( "core.plugins.status.core.version" ), "the run completed" );
-        assertEquals( 2, database._closes, "closed by liquibase, then by the caller" );
+        assertEquals( 1, database._closes, "closed by liquibase, not a second time by the caller" );
+    }
+
+    @Test
+    public void connectionIsClosedOnceWithoutWarning( ) throws Exception
+    {
+        site( "closeonce", "--liquibase formatted sql\n--changeset core:1\nCREATE TABLE core_t (id INT);\n" );
+        Connection connection = DriverManager.getConnection( "jdbc:hsqldb:mem:closeonce", "SA", "" );
+        HsqlDatabase database = new HsqlDatabase( );
+        database.setConnection( new JdbcConnection( connection ) );
+        try ( LogCapture log = new LogCapture( ) )
+        {
+            LiquibaseRunner.execute( connection, database, new DirectoryResourceAccessor( _site ), (java.io.Writer) null );
+            assertEquals( "", log.text( ) );
+        }
+        org.junit.jupiter.api.Assertions.assertTrue( connection.isClosed( ) );
     }
 
     @Test

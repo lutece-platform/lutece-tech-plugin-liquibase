@@ -232,7 +232,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
     static void execute(Connection connection, Database database, ResourceAccessor resourceAccessor, Writer dryRunWriter) throws Exception
     {
         boolean allWentWell = false;
-        try (Connection pooled = connection; Database closedLast = database)
+        try (Connection pooled = connection; AutoCloseable closedLast = () -> closeIfOpen(connection, database))
         {
             try (Liquibase liquibase = new Liquibase("db/changelog.xml", resourceAccessor, database);
                     SessionSqlMode sessionSqlMode = new SessionSqlMode(connection);)
@@ -280,10 +280,29 @@ public class LiquibaseRunner implements IEarlyInitializationService
         {
             if (!allWentWell)
                 throw dbe;
-            // everything is committed and the lock is given back. Expected on a pool that gives a closed connection back at once : liquibase
-            // and the database close the same connection one after the other, and the second one fails on "Connection is closed"
-            LiquibaseLog.DETAILS.debug("LiquibaseRunner : closing the connection failed after a successful run, ignored", dbe);
+            // everything is committed and the lock is given back
+            AppLogService.getLogger().warn("LiquibaseRunner : closing the connection failed after a successful run, ignored", dbe);
         }
+    }
+
+    /**
+     * Closes the database if its connection is still open : when liquibase has started, it has closed both already, and closing again a
+     * connection given back to the pool fails (the auto commit is restored on a closed connection).
+     */
+    private static void closeIfOpen(Connection connection, Database database) throws DatabaseException
+    {
+        try
+        {
+            if (connection.isClosed())
+            {
+                return;
+            }
+        }
+        catch (SQLException e)
+        {
+            LiquibaseLog.DETAILS.debug("LiquibaseRunner : the state of the connection could not be read, it is closed", e);
+        }
+        database.close();
     }
 
     /**
