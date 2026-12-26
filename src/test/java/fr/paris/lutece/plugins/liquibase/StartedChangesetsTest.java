@@ -87,6 +87,8 @@ public class StartedChangesetsTest
             sql( connection, statement );
             run( connection, dir, GOOD );
             assertTrue( log.text( ).contains( "was declared resolved by hand" ), log.text( ) );
+            assertTrue( log.text( ).contains( "declared resolved by hand, was NOT executed" ), log.text( ) );
+            assertFalse( log.text( ).contains( "was executed from its first statement" ), log.text( ) );
             assertEquals( 1, count( connection, "DATABASECHANGELOG WHERE EXECTYPE = 'MARK_RAN'" ) );
             assertEquals( 0, count( connection, StartedChangesets.TABLE ) );
         }
@@ -95,12 +97,14 @@ public class StartedChangesetsTest
     @Test
     public void changesetUndoneByHandRunsAgain( @TempDir Path dir ) throws Exception
     {
-        try ( Connection connection = open( "partsundone" ) )
+        try ( Connection connection = open( "partsundone" ); LogCapture log = new LogCapture( "lutece.init" ) )
         {
             assertThrows( Exception.class, ( ) -> run( connection, dir, CUT ) );
             sql( connection, "DROP TABLE part_a" );
             sql( connection, "UPDATE " + StartedChangesets.TABLE + " SET resolved = 1" );
             run( connection, dir, GOOD );
+            assertTrue( log.text( ).contains( "declared resolved by hand, was executed from its first statement" ), log.text( ) );
+            assertFalse( log.text( ).contains( "was NOT executed" ), log.text( ) );
             assertEquals( 0, count( connection, "part_b" ) );
             assertEquals( 1, count( connection, "DATABASECHANGELOG WHERE EXECTYPE = 'EXECUTED'" ) );
             assertEquals( 0, count( connection, StartedChangesets.TABLE ) );

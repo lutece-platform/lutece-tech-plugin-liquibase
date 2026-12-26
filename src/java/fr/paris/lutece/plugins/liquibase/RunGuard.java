@@ -1,5 +1,7 @@
 package fr.paris.lutece.plugins.liquibase;
 
+import java.util.Set;
+
 import liquibase.change.Change;
 import liquibase.changelog.ChangeSet;
 import liquibase.changelog.ChangeSet.ExecType;
@@ -17,6 +19,8 @@ class RunGuard extends AbstractChangeExecListener
 {
     /** whether the changeset in progress has a row in {@link StartedChangesets} */
     private boolean _bStarted;
+    /** the changesets declared resolved by an operator, read before the first changeset */
+    private Set<String> _setResolved;
 
     @Override
     public void willRun( ChangeSet changeSet, DatabaseChangeLog databaseChangeLog, Database database, RunStatus runStatus )
@@ -24,6 +28,10 @@ class RunGuard extends AbstractChangeExecListener
         ShutdownSignal.check( );
         _bStarted = false;
         ChangelogLockService.changesetStarts( database, changeSet );
+        if ( _setResolved == null )
+        {
+            _setResolved = StartedChangesets.resolved( database );
+        }
     }
 
     @Override
@@ -60,6 +68,10 @@ class RunGuard extends AbstractChangeExecListener
         if ( execType != ExecType.FAILED )
         {
             ChangelogLockService.changesetRecorded( database, changeSet );
+        }
+        if ( _setResolved != null && _setResolved.contains( StartedChangesets.name( changeSet ) ) )
+        {
+            StartedChangesets.resolvedRecorded( changeSet, execType );
         }
     }
 

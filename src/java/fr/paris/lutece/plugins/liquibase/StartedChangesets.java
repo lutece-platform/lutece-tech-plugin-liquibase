@@ -7,7 +7,9 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
@@ -15,6 +17,7 @@ import org.apache.logging.log4j.Logger;
 
 import liquibase.change.Change;
 import liquibase.changelog.ChangeSet;
+import liquibase.changelog.ChangeSet.ExecType;
 import liquibase.database.Database;
 import liquibase.database.core.PostgresDatabase;
 import liquibase.database.jvm.JdbcConnection;
@@ -77,7 +80,7 @@ final class StartedChangesets
                 else
                 {
                     LOG_INIT.warn( "LiquibaseRunner : the changeset {}, left in the middle by a former run, was declared resolved by hand : its precondition "
-                            + "is evaluated again, and the changeset is recorded without being executed when it is not met", strChangeset );
+                            + "is evaluated again, the result is logged when the run reaches it", strChangeset );
                 }
             }
         }
@@ -123,7 +126,7 @@ final class StartedChangesets
                     .prepareStatement( "INSERT INTO " + TABLE + " (digest, changeset, started_at, resolved) VALUES (?, ?, ?, 0)" ) )
             {
                 statement.setString( 1, ChangelogLockService.digest( changeSet ) );
-                statement.setString( 2, StringUtils.left( changeSet.toString( ), MAX_LENGTH ) );
+                statement.setString( 2, name( changeSet ) );
                 statement.setTimestamp( 3, new Timestamp( System.currentTimeMillis( ) ) );
                 statement.executeUpdate( );
             }
@@ -187,6 +190,64 @@ final class StartedChangesets
             }
             commit( connection );
         }
+    }
+
+    /**
+     * @param database
+     *            the database of the run
+     * @return the names of the changesets an operator has declared resolved
+     */
+    static Set<String> resolved( Database database )
+    {
+        Set<String> setResolved = new HashSet<>( );
+        Connection connection = connection( database );
+        try
+        {
+            if ( LiquibaseRunnerContext.hasTable( connection, TABLE ) )
+            {
+                try ( Statement statement = connection.createStatement( );
+                        ResultSet result = statement.executeQuery( "SELECT changeset FROM " + TABLE + " WHERE resolved <> 0" ) )
+                {
+                    while ( result.next( ) )
+                    {
+                        setResolved.add( result.getString( 1 ) );
+                    }
+                }
+            }
+            return setResolved;
+        }
+        catch( SQLException e )
+        {
+            throw new IllegalStateException( TABLE + " could not be read", e );
+        }
+    }
+
+    /**
+     * A changeset declared resolved is recorded : says whether it was executed, so that the operator can check it is what they expected
+     *
+     * @param changeSet
+     *            the changeset
+     * @param execType
+     *            how liquibase recorded it
+     */
+    static void resolvedRecorded( ChangeSet changeSet, ExecType execType )
+    {
+        if ( execType == ExecType.MARK_RAN )
+        {
+            LOG_INIT.warn( "LiquibaseRunner : the changeset {}, declared resolved by hand, was NOT executed : its precondition is not met, it is recorded as "
+                    + "MARK_RAN. This is right only if everything it creates or changes is in the database", changeSet );
+        }
+        else
+            if ( execType == ExecType.EXECUTED || execType == ExecType.RERAN )
+            {
+                LOG_INIT.warn( "LiquibaseRunner : the changeset {}, declared resolved by hand, was executed from its first statement", changeSet );
+            }
+    }
+
+    /** the name of a changeset in the table, whatever its content : the image may have changed since */
+    static String name( ChangeSet changeSet )
+    {
+        return StringUtils.left( changeSet.toString( ), MAX_LENGTH );
     }
 
     private static boolean mayStayInTheMiddle( Database database, ChangeSet changeSet )

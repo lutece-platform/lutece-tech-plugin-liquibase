@@ -163,7 +163,7 @@ First installation: empty the schema and start again. Otherwise:
    UPDATE liquibase_started_changeset SET resolved = 1 WHERE digest = '<digest>';
    ```
 
-5. Start again. A WARN names the changeset; its precondition is evaluated again. If the changeset was completed, it is recorded as `MARK_RAN`; if it was undone, it is executed. The row is deleted at the end of the run.
+5. Start again. The precondition is evaluated again: if the changeset was completed, it is recorded as `MARK_RAN`; if it was undone, it is executed. A WARN says which of the two happened: check that it is the one expected. The row is deleted at the end of the run.
 
 Never declare a changeset resolved without having completed or undone it: it would be recorded without its end, and only the WARN would keep a trace of it.
 

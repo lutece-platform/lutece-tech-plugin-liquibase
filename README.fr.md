@@ -163,7 +163,7 @@ Première installation : vider le schéma et redémarrer. Sinon :
    UPDATE liquibase_started_changeset SET resolved = 1 WHERE digest = '<digest>';
    ```
 
-5. Redémarrer. Un WARN nomme le changeset ; sa précondition est réévaluée. S'il a été complété, il est enregistré en `MARK_RAN` ; s'il a été défait, il est exécuté. La ligne est supprimée à la fin du run.
+5. Redémarrer. La précondition est réévaluée : si le changeset a été complété, il est enregistré en `MARK_RAN` ; s'il a été défait, il est exécuté. Un WARN dit lequel des deux a eu lieu : vérifier que c'est celui attendu. La ligne est supprimée à la fin du run.
 
 Ne jamais déclarer un changeset résolu sans l'avoir complété ou défait : il serait enregistré sans sa fin, et seul le WARN en garderait la trace.
 

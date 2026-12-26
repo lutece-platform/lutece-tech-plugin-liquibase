@@ -124,7 +124,7 @@ SELECT locked, lockgranted, lockedby FROM databasechangeloglock; -- DATABASECHAN
 					<li>Ouvrir son fichier SQL et le comparer avec la base : tables, colonnes, index, contraintes, données.</li>
 					<li>Soit compléter ce qui manque, soit défaire ce qui a été fait (le changeset est alors rejoué depuis sa première instruction). Si la base ne contient aucun de ses changements, il n'y a rien à défaire.</li>
 					<li>Le déclarer résolu, avec l'instruction de l'ERROR :<pre>UPDATE liquibase_started_changeset SET resolved = 1 WHERE digest = '&lt;digest&gt;';</pre></li>
-					<li>Redémarrer. Un WARN nomme le changeset ; sa précondition est réévaluée. S'il a été complété, il est enregistré en <code>MARK_RAN</code> ; s'il a été défait, il est exécuté. La ligne est supprimée à la fin du run.</li>
+					<li>Redémarrer. La précondition est réévaluée : si le changeset a été complété, il est enregistré en <code>MARK_RAN</code> ; s'il a été défait, il est exécuté. Un WARN dit lequel des deux a eu lieu : vérifier que c'est celui attendu. La ligne est supprimée à la fin du run.</li>
 				</ol>
 				<p>Ne jamais déclarer un changeset résolu sans l'avoir complété ou défait : il serait enregistré sans sa fin, et seul le WARN en garderait la trace.</p>
 				<h4>Écrire des fichiers SQL qui ne s'arrêtent pas en cours</h4>

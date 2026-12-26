@@ -124,7 +124,7 @@ SELECT locked, lockgranted, lockedby FROM databasechangeloglock; -- DATABASECHAN
 					<li>Open its SQL file and compare it with the database: tables, columns, indexes, constraints, data.</li>
 					<li>Either complete what is missing, or undo what was done (the changeset then runs again from its first statement). When the database holds none of its changes, there is nothing to undo.</li>
 					<li>Declare it resolved, with the statement of the ERROR:<pre>UPDATE liquibase_started_changeset SET resolved = 1 WHERE digest = '&lt;digest&gt;';</pre></li>
-					<li>Start again. A WARN names the changeset; its precondition is evaluated again. If the changeset was completed, it is recorded as <code>MARK_RAN</code>; if it was undone, it is executed. The row is deleted at the end of the run.</li>
+					<li>Start again. The precondition is evaluated again: if the changeset was completed, it is recorded as <code>MARK_RAN</code>; if it was undone, it is executed. A WARN says which of the two happened: check that it is the one expected. The row is deleted at the end of the run.</li>
 				</ol>
 				<p>Never declare a changeset resolved without having completed or undone it: it would be recorded without its end, and only the WARN would keep a trace of it.</p>
 				<h4>Writing SQL files that do not stop in the middle</h4>
