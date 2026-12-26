@@ -92,6 +92,8 @@ public class ChangelogLockService extends StandardLockService
     /** the session lock of the connection, once asked for ; null when the database has none */
     private SessionLock _sessionLock;
     private boolean _bSessionLockRead;
+    /** whether the database session of the holder was alive at the last attempt */
+    private boolean _bHolderAlive;
     /** the row this instance took over from a dead run, null otherwise */
     private LockMark _takenOver;
 
@@ -173,6 +175,7 @@ public class ChangelogLockService extends StandardLockService
                 bAlive = true;
             }
         }
+        _bHolderAlive = bAlive;
         long lNow = System.currentTimeMillis( );
         if ( _lWaitStart == 0 || lNow - _lLastWarn >= WARN_INTERVAL_MILLIS )
         {
@@ -391,8 +394,8 @@ public class ChangelogLockService extends StandardLockService
     }
 
     /**
-     * Waits for the lock as liquibase does ; when the wait gives up while the lock is still held, logs who holds it and the
-     * statement that releases it, then fails as before
+     * Waits for the lock as liquibase does ; when the wait gives up while the lock is still held, logs who holds it and, unless its
+     * database session is alive, the statement that releases it, then fails as before
      */
     @Override
     public void waitForLock( ) throws LockException
@@ -406,7 +409,8 @@ public class ChangelogLockService extends StandardLockService
             LockHolder holder = readHolder( database );
             if ( holder != null && holder.isLocked( ) )
             {
-                LOG_INIT.error( failureMessage( holder, getChangeLogLockWaitTime( ), database.getShortName( ), lockTableName( database ) ) );
+                LOG_INIT.error( _bHolderAlive ? aliveFailureMessage( holder, getChangeLogLockWaitTime( ) )
+                        : failureMessage( holder, getChangeLogLockWaitTime( ), database.getShortName( ), lockTableName( database ) ) );
             }
             throw e;
         }
@@ -714,6 +718,20 @@ public class ChangelogLockService extends StandardLockService
                 + holder.describe( ) + ". A run killed in the middle (SIGKILL, startup probe) leaves it held and every start fails until it is released. "
                 + "Check first that no other instance is migrating this database (another replica, a rolling update), then release the lock with the "
                 + "statement below and start again (see the README):\n" + releaseStatement( strDbShortName, strLockTable ) + ";";
+    }
+
+    /**
+     * @param holder
+     *            the lock row
+     * @param lWaitMinutes
+     *            the wait that gave up
+     * @return the ERROR logged when the wait gives up while the holder works : no statement, releasing the lock would start a second migration
+     */
+    static String aliveFailureMessage( LockHolder holder, long lWaitMinutes )
+    {
+        return "LiquibaseRunner : the migration in progress did not end within " + lWaitMinutes + " min (" + PROPERTY_LOCK_WAIT
+                + "), the changelog lock is held by " + holder.describe( ) + " and its database session is alive. Do not release the lock: start this "
+                + "instance again once the migration has ended, or raise " + PROPERTY_LOCK_WAIT + " above the longest migration (see the README)";
     }
 
     /**

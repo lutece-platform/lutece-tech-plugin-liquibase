@@ -125,6 +125,9 @@ public class SessionLockDatabaseTest
             sql( "UPDATE " + TABLE + " SET lockgranted = '2020-01-01 00:00:00' WHERE id = 1" );
             assertThrows( LockException.class, ( ) -> ChangelogLockService.lockForRun( waiter ) );
             assertTrue( log.text( ).contains( "its database session is alive, the migration is in progress" ), log.text( ) );
+            // the wait gives up : the lock of a run that works must not be released by hand
+            assertTrue( log.text( ).contains( "Do not release the lock" ), log.text( ) );
+            assertFalse( log.text( ).contains( "UPDATE" ), log.text( ) );
             ChangelogLockService.changesetStarts( holder, BLOG );
             assertEquals( SessionLock.hash( BLOG.toString( ) ), LockMark.parse( lockedBy( ) ).changeset( ) );
         }
