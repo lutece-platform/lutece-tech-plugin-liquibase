@@ -70,12 +70,21 @@ A database holding only the liquibase tables (`DATABASECHANGELOG`, `DATABASECHAN
 | Property| Description| Default Value|
 |-----------------|-----------------|-----------------|
 |  `liquibase.changelogLockWaitTimeInMinutes` | Minutes a start waits for the liquibase changelog lock before it fails (liquibase setting `changelogLockWaitTimeInMinutes`).| 5 (liquibase default)|
+|  `liquibase.changelogLock.sessionLock.enabled` | `true`: a start takes over the lock of a run whose database session has ended (MySQL, MariaDB, PostgreSQL). `false`: only the row of the lock table is used.| true|
 
 A run takes the lock row of `DATABASECHANGELOGLOCK` (or of the table named by `liquibase.databaseChangeLogLockTableName`) once, before it reads anything of the database, and keeps it for the whole sequence: the state of the database (empty database, first liquibase run, MyISAM check), the pre-execution scripts, the main update, the changelog sync of the upgrade scripts, the datastore update (component versions) and, on PostgreSQL, the reset of the sequences; it releases it at the end of the run, whether the run succeeded or failed (LUT-36317). Instances started together on the same database (several replicas, a rolling update) thus run one after the other: the first one migrates, the next ones wait for the lock, then find the database up to date and replay nothing. Before LUT-36317, the lock was taken by each liquibase update, after liquibase had parsed the changelog, and the parsing creates `DATABASECHANGELOG` when it is missing: on an empty database, the second replica started in the same second failed on `Table 'DATABASECHANGELOG' already exists` (MariaDB, `relation "databasechangelog" already exists` on PostgreSQL) and stayed in 503. The lock table itself may be created by two instances at once: the run retries, and inserts the lock row without deleting the row another instance may have just locked. The dry run (`liquibase.dryrun=true`) takes no lock, it writes nothing to the database; the lock statements of liquibase go to its output as before. A takeover start stopped on MyISAM tables stops before it takes the lock, the lock table is not created.
 
-The lock is held longer than before, for the whole run. A run killed in the middle (SIGKILL of a pod, a startup probe that gives up, a server stopped hard) leaves the row locked, with `lockedby` naming the host and address of the killed instance. Every later start then waits for the lock, fails with `Could not acquire change log lock` (critical startup service failed, HTTP 503), and does so at every start until the lock is released by hand.
+The lock is held longer than before, for the whole run. A run killed in the middle (SIGKILL of a pod, a startup probe that gives up, a server stopped hard) leaves the row locked, with `lockedby` naming the host and address of the killed instance. Unless the next start can take it over (below), every later start then waits for the lock, fails with `Could not acquire change log lock` (critical startup service failed, HTTP 503), and does so at every start until the lock is released by hand.
 
-When a start has to wait for the lock, a WARN on the `lutece.init` logger names the holder, since when and for how long (`LiquibaseRunner : waiting for the changelog lock held by <lockedby> since <lockgranted> (<age>)`), at the start of the wait and then every minute. When the wait gives up, an ERROR on the same logger repeats the holder and gives the statement that releases the lock for the database of the connection, with the configured table name; the start then fails as before.
+Stop of the server (SIGTERM of a pod): the run ends after the changeset in progress, gives the lock back, and the next start goes on with the remaining changesets, those of an interrupted first installation included. Open Liberty closes the connections about 30 seconds after the signal: a changeset that lasts longer is cut in the middle, and the next case applies. On Kubernetes, `terminationGracePeriodSeconds`, less the `preStop` delay, must leave these 30 seconds.
+
+Killed run (SIGKILL, out of memory, server stopped during a long changeset): the lock row stays locked, but the run also held a lock of its database session (`GET_LOCK` on MySQL / MariaDB, an advisory lock on PostgreSQL), on the connection that executes the changesets, and the database gives it back when that connection dies. The next start gets this session lock, takes the row over and says so in a WARN. An instance that is still migrating keeps its lock, however slow. `lockedby` holds, after the host, what this needs: `[db=<database server>;session=<session>;changeset=<digest of the changeset in progress>]`.
+
+The lock is not taken over, and has to be released by hand, when the row was left by a former version of the plugin or by another tool, when the database server is no longer the same (another node of a Galera cluster, a failover, a database pod with a new name or address), behind a connection pooler in transaction mode (pgbouncer), on HSQLDB, or when `liquibase.changelogLock.sessionLock.enabled` is `false`. When the whole node of the instance is lost, the database may keep its session for a long time: the WARN gives the statement that ends it (`KILL`, `pg_terminate_backend`).
+
+When the run taken over was in the middle of a changeset, a WARN names it as it runs again. If it fails (MySQL / MariaDB, whose DDL is not transactional), an ERROR says so: on a first installation, empty the schema and start again; otherwise complete or undo the changeset by hand.
+
+When a start has to wait for the lock, a WARN on the `lutece.init` logger names the holder, since when and for how long (`LiquibaseRunner : waiting for the changelog lock held by <lockedby> since <lockgranted> (<age>)`), at the start of the wait, with the statement that releases the lock, and then every minute. When the database session of the holder is alive, the WARN says that the migration is in progress and gives no release statement. When the wait gives up, an ERROR on the same logger repeats the holder and gives the statement that releases the lock for the database of the connection, with the configured table name; the start then fails as before.
 
 Manual release. Check first that no other instance is migrating this database (another replica, a rolling update, a job using the same database): a lock taken a few minutes ago by an instance that is still running is a migration in progress, not a leftover, and must not be released. Then release it with the statement the ERROR prints alone on its last line, ended by a semicolon, with the table name and schema of the site, to be copied as it is (psql -c, the mariadb client). Without the ERROR, PostgreSQL and HSQLDB:
 
@@ -86,13 +95,13 @@ UPDATE databasechangeloglock SET locked = false, lockgranted = NULL, lockedby = 
 MySQL / MariaDB:
 
 ```sql
-UPDATE databasechangeloglock SET locked = 0, lockgranted = NULL, lockedby = NULL WHERE id = 1;
+UPDATE DATABASECHANGELOGLOCK SET locked = 0, lockgranted = NULL, lockedby = NULL WHERE id = 1;
 ```
 
 Check that the lock is free, then start again:
 
 ```sql
-SELECT locked, lockgranted, lockedby FROM databasechangeloglock;
+SELECT locked, lockgranted, lockedby FROM databasechangeloglock; -- DATABASECHANGELOGLOCK on MySQL / MariaDB
 ```
 
 The changesets the killed run had not finished run again: on MySQL / MariaDB, whose DDL is not transactional, a changeset of several statements may have been applied in part and must be completed or undone by hand before the start.

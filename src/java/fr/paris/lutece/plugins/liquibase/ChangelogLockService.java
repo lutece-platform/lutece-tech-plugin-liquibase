@@ -1,6 +1,7 @@
 package fr.paris.lutece.plugins.liquibase;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -8,7 +9,7 @@ import java.sql.Timestamp;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Locale;
-import java.util.Set;
+import java.util.Map;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
@@ -17,10 +18,12 @@ import org.apache.logging.log4j.Logger;
 import liquibase.GlobalConfiguration;
 import liquibase.Scope;
 import liquibase.changelog.ChangeLogHistoryServiceFactory;
+import liquibase.changelog.ChangeSet;
 import liquibase.database.Database;
 import liquibase.database.ObjectQuotingStrategy;
 import liquibase.database.core.DB2Database;
 import liquibase.database.core.DerbyDatabase;
+import liquibase.database.core.PostgresDatabase;
 import liquibase.database.jvm.JdbcConnection;
 import liquibase.exception.DatabaseException;
 import liquibase.exception.LockException;
@@ -52,6 +55,11 @@ import liquibase.statement.core.InsertStatement;
  * database both created it, and the second failed. Each update of the run asks liquibase's lock service again, a new instance after
  * each reset of the factory : the instances of this class answer that the lock is held, without a query, and do not release it, while
  * the runner holds it for the database. The holding is kept per Database object, out of the instances.
+ *
+ * A run killed in the middle does not block the next ones : besides the row, the run holds a lock of its database session (see
+ * {@link SessionLock}), and says so in LOCKEDBY (see {@link LockMark}). A run that waits takes the row over when it gets the session lock
+ * its holder had : the database gave it back because the connection of the holder is dead. A holder alive keeps the row, however slow. A
+ * row without mark, or marked on another database server, is waited for as before.
  */
 public class ChangelogLockService extends StandardLockService
 {
@@ -69,13 +77,41 @@ public class ChangelogLockService extends StandardLockService
 
     /** the attempts to create and initialize the lock table, as liquibase does */
     private static final int INIT_ATTEMPTS = 10;
+    /** the attempts to take the session lock once the row is taken : the former holder gives it back just after the row */
+    private static final int SESSION_LOCK_ATTEMPTS = 5;
+    /** the property of the plugin : false to only use the row of the lock table */
+    static final String PROPERTY_SESSION_LOCK = "liquibase.changelogLock.sessionLock.enabled";
     /** the databases whose changelog lock the runner holds for its whole run, by identity */
-    private static final Set<Database> HELD_BY_RUNNER = Collections.synchronizedSet( Collections.newSetFromMap( new IdentityHashMap<>( ) ) );
+    private static final Map<Database, Holding> HELD_BY_RUNNER = Collections.synchronizedMap( new IdentityHashMap<>( ) );
+    private static volatile boolean _bSessionLockEnabled = true;
 
     /** when the current wait started, 0 when the run does not wait */
     private long _lWaitStart;
     /** when the WARN of the current wait was last logged */
     private long _lLastWarn;
+    /** the session lock of the connection, once asked for ; null when the database has none */
+    private SessionLock _sessionLock;
+    private boolean _bSessionLockRead;
+    /** the row this instance took over from a dead run, null otherwise */
+    private LockMark _takenOver;
+
+    /** What the runner holds for a run : the session lock and the mark of the row, null for the row alone */
+    private static final class Holding
+    {
+        private final SessionLock _lock;
+        private LockMark _mark;
+        /** the digest of the changeset a dead run left in the middle, null if none */
+        private final String _strInterrupted;
+        /** set once this run executes that changeset again */
+        private boolean _bInterruptedRunsAgain;
+
+        Holding( SessionLock lock, LockMark mark, String strInterrupted )
+        {
+            _lock = lock;
+            _mark = mark;
+            _strInterrupted = strInterrupted;
+        }
+    }
 
     /**
      * Public constructor, liquibase instantiates its lock services by reflection
@@ -112,11 +148,30 @@ public class ChangelogLockService extends StandardLockService
         }
         // the server is stopping : neither start a run nor go on waiting for the lock
         ShutdownSignal.check( );
-        boolean bAcquired = super.acquireLock( );
-        if ( bAcquired )
+        if ( super.acquireLock( ) )
         {
             _lWaitStart = 0;
             return true;
+        }
+        LockHolder held = readHolder( database );
+        LockMark mark = held != null && held.isLocked( ) ? LockMark.parse( held.getLockedBy( ) ) : null;
+        boolean bAlive = false;
+        if ( mark != null && sessionLock( ) != null && mark.server( ).equals( sessionLock( ).getServer( ) )
+                && mark.session( ) != sessionLock( ).getSession( ) )
+        {
+            if ( sessionLock( ).tryAcquire( ) )
+            {
+                if ( takeOver( held.getLockedBy( ), mark ) )
+                {
+                    _lWaitStart = 0;
+                    return true;
+                }
+                sessionLock( ).release( );
+            }
+            else
+            {
+                bAlive = true;
+            }
         }
         long lNow = System.currentTimeMillis( );
         if ( _lWaitStart == 0 || lNow - _lLastWarn >= WARN_INTERVAL_MILLIS )
@@ -130,10 +185,209 @@ public class ChangelogLockService extends StandardLockService
             LockHolder holder = readHolder( database );
             if ( holder != null && holder.isLocked( ) )
             {
-                LOG_INIT.warn( bFirst ? waitMessage( holder ) + releaseHint( database ) : waitMessage( holder ) );
+                if ( bAlive )
+                {
+                    LOG_INIT.warn( aliveMessage( holder, sessionLock( ).killStatement( mark.session( ) ) ) );
+                }
+                else
+                {
+                    LOG_INIT.warn( bFirst ? waitMessage( holder ) + releaseHint( database ) : waitMessage( holder ) );
+                }
             }
         }
         return false;
+    }
+
+    /** @return the session lock of the connection, read once ; null when there is none */
+    private SessionLock sessionLock( )
+    {
+        if ( !_bSessionLockRead )
+        {
+            _bSessionLockRead = true;
+            _sessionLock = _bSessionLockEnabled ? SessionLock.of( database ) : null;
+        }
+        return _sessionLock;
+    }
+
+    /**
+     * Takes the row of a run whose database session is dead, the session lock of that run being taken : releases the row if it is still
+     * the one of that run, then takes it as any run does
+     *
+     * @param strLockedBy
+     *            the LOCKEDBY column read
+     * @param mark
+     *            the mark it holds
+     * @return whether the row is taken ; false when another run was faster
+     * @throws LockException
+     *             if the row cannot be taken
+     */
+    private boolean takeOver( String strLockedBy, LockMark mark ) throws LockException
+    {
+        if ( !updateRow( database, releaseAssignment( database.getShortName( ) ), strLockedBy ) || !super.acquireLock( ) )
+        {
+            return false;
+        }
+        _takenOver = mark;
+        LOG_INIT.warn( "LiquibaseRunner : the changelog lock is taken over from {} : its database session has ended, the run was killed or stopped in the middle",
+                mark.host( ) );
+        return true;
+    }
+
+    /**
+     * Updates the lock row if LOCKEDBY still has the value expected, and commits
+     *
+     * @param database
+     *            the database
+     * @param strAssignment
+     *            the SET clause ; its only parameter, if any, is the new LOCKEDBY
+     * @param strExpected
+     *            the LOCKEDBY expected
+     * @param strNew
+     *            the parameter of the SET clause, if any
+     * @return whether the row was updated
+     */
+    private static boolean updateRow( Database database, String strAssignment, String strExpected, String... strNew )
+    {
+        Connection connection = ( (JdbcConnection) database.getConnection( ) ).getUnderlyingConnection( );
+        try ( PreparedStatement statement = connection
+                .prepareStatement( "UPDATE " + lockTableName( database ) + " SET " + strAssignment + " WHERE id = 1 AND lockedby = ?" ) )
+        {
+            int nIndex = 1;
+            for ( String strValue : strNew )
+            {
+                statement.setString( nIndex++, strValue );
+            }
+            statement.setString( nIndex, strExpected );
+            boolean bUpdated = statement.executeUpdate( ) == 1;
+            database.commit( );
+            return bUpdated;
+        }
+        catch( SQLException | DatabaseException e )
+        {
+            LOG_INIT.debug( "LiquibaseRunner : the changelog lock row could not be updated : {}", e.getMessage( ) );
+            return false;
+        }
+    }
+
+    /**
+     * Takes the session lock of the run once its row is taken, and marks the row with it
+     *
+     * @return what the run holds
+     */
+    private Holding hold( )
+    {
+        String strInterrupted = _takenOver == null ? null : _takenOver.changeset( );
+        SessionLock lock = sessionLock( );
+        LockHolder row = lock == null ? null : readHolder( database );
+        if ( row == null )
+        {
+            return new Holding( null, null, strInterrupted );
+        }
+        for ( int i = 1; !lock.tryAcquire( ) && i < SESSION_LOCK_ATTEMPTS; i++ )
+        {
+            try
+            {
+                Thread.sleep( SECOND );
+            }
+            catch( InterruptedException e )
+            {
+                Thread.currentThread( ).interrupt( );
+                break;
+            }
+        }
+        LockMark mark = new LockMark( row.getLockedBy( ), lock.getServer( ), lock.getSession( ), null );
+        if ( lock.isHeld( ) && updateRow( database, "lockedby = ?", row.getLockedBy( ), mark.toString( ) ) )
+        {
+            return new Holding( lock, mark, strInterrupted );
+        }
+        lock.release( );
+        LOG_INIT.warn( "LiquibaseRunner : the session lock of the run could not be taken : if this run is killed, its lock will have to be released by hand" );
+        return new Holding( null, null, strInterrupted );
+    }
+
+    /**
+     * Ends the run if it no longer holds its lock : its connection died and was replaced, another run may have started
+     *
+     * @param database
+     *            the database of the run
+     */
+    static void checkStillHeld( Database database )
+    {
+        Holding holding = HELD_BY_RUNNER.get( database );
+        if ( holding != null && holding._mark != null && !holding._lock.isStillHeld( ) )
+        {
+            throw new IllegalStateException( "the database session that held the changelog lock of this run has ended, another run may have started" );
+        }
+    }
+
+    /**
+     * A changeset of the run starts : notes it in the lock row, for the run that would take the lock over. Says it when it is the one a dead
+     * run left in the middle.
+     *
+     * @param database
+     *            the database of the run
+     * @param changeSet
+     *            the changeset
+     */
+    static void changesetStarts( Database database, ChangeSet changeSet )
+    {
+        checkStillHeld( database );
+        Holding holding = HELD_BY_RUNNER.get( database );
+        if ( holding == null )
+        {
+            return;
+        }
+        if ( holding._mark != null )
+        {
+            LockMark mark = holding._mark.during( changeSet.toString( ) );
+            if ( !mark.equals( holding._mark ) && !updateRow( database, "lockedby = ?", holding._mark.toString( ), mark.toString( ) ) )
+            {
+                throw new IllegalStateException( "the changelog lock row is no longer the one of this run" );
+            }
+            holding._mark = mark;
+        }
+        holding._bInterruptedRunsAgain = SessionLock.hash( changeSet.toString( ) ).equals( holding._strInterrupted );
+        if ( holding._bInterruptedRunsAgain )
+        {
+            // liquibase answers that MySQL and MariaDB support the DDL in a transaction (supportsDDLInTransaction), they commit each statement
+            if ( database instanceof PostgresDatabase && changeSet.isRunInTransaction( ) )
+            {
+                LOG_INIT.info( "LiquibaseRunner : the changeset {} was in progress when the former run ended, the database undid it : it runs again", changeSet );
+            }
+            else
+            {
+                LOG_INIT.warn( "LiquibaseRunner : the changeset {} was in progress when the former run ended, it may be applied in part : it runs again", changeSet );
+            }
+        }
+    }
+
+    /**
+     * A changeset of the run failed : when a dead run had left it in the middle, says what to do
+     *
+     * @param database
+     *            the database of the run
+     * @param changeSet
+     *            the changeset
+     */
+    static void changesetFailed( Database database, ChangeSet changeSet )
+    {
+        Holding holding = HELD_BY_RUNNER.get( database );
+        if ( holding != null && holding._bInterruptedRunsAgain )
+        {
+            LOG_INIT.error( "LiquibaseRunner : the changeset {} fails after a run that ended in the middle of it, which applied it in part. On a first "
+                    + "installation, empty the schema and start again. Otherwise complete or undo it by hand, then start again (see the README)", changeSet );
+        }
+    }
+
+    /**
+     * Sets whether the runs use the session lock, from the property of the plugin
+     *
+     * @param bEnabled
+     *            false to only use the row of the lock table
+     */
+    static void enableSessionLock( boolean bEnabled )
+    {
+        _bSessionLockEnabled = bEnabled;
     }
 
     /**
@@ -267,7 +521,7 @@ public class ChangelogLockService extends StandardLockService
      */
     static boolean isHeldByRunner( Database database )
     {
-        return database != null && HELD_BY_RUNNER.contains( database );
+        return database != null && HELD_BY_RUNNER.containsKey( database );
     }
 
     /**
@@ -293,7 +547,7 @@ public class ChangelogLockService extends StandardLockService
             };
         }
         service.waitForLock( );
-        HELD_BY_RUNNER.add( database );
+        HELD_BY_RUNNER.put( database, ( (ChangelogLockService) service ).hold( ) );
         return ( ) -> releaseForRun( database );
     }
 
@@ -306,7 +560,8 @@ public class ChangelogLockService extends StandardLockService
      */
     private static void releaseForRun( Database database )
     {
-        if ( !HELD_BY_RUNNER.remove( database ) )
+        Holding holding = HELD_BY_RUNNER.remove( database );
+        if ( holding == null )
         {
             return;
         }
@@ -318,6 +573,11 @@ public class ChangelogLockService extends StandardLockService
         catch( DatabaseException | RuntimeException e )
         {
             LOG_INIT.debug( "LiquibaseRunner : rollback before the release of the changelog lock failed : {}", e.getMessage( ) );
+        }
+        if ( holding._mark != null )
+        {
+            releaseMarked( database, holding );
+            return;
         }
         try
         {
@@ -331,6 +591,28 @@ public class ChangelogLockService extends StandardLockService
         }
         finally
         {
+            LockServiceFactory.getInstance( ).resetAll( );
+        }
+    }
+
+    /**
+     * Gives back the row and the session lock of a run : the row only if it is still the one of this run, and first, so that a run that gets
+     * the session lock finds the row free. When it fails, the connection is dead : the next run takes the lock over.
+     */
+    private static void releaseMarked( Database database, Holding holding )
+    {
+        try
+        {
+            if ( !updateRow( database, releaseAssignment( database.getShortName( ) ), holding._mark.toString( ) ) )
+            {
+                LOG_INIT.warn( "LiquibaseRunner : the changelog lock could not be given back at the end of the run, its database session has ended : "
+                        + "the next run takes it over" );
+            }
+            holding._lock.release( );
+        }
+        finally
+        {
+            database.setCanCacheLiquibaseTableInfo( false );
             LockServiceFactory.getInstance( ).resetAll( );
         }
     }
@@ -390,6 +672,20 @@ public class ChangelogLockService extends StandardLockService
     }
 
     /**
+     * @param holder
+     *            the lock row
+     * @param strKill
+     *            the statement that ends the session of its holder
+     * @return the WARN logged while the run waits for a holder whose database session is alive : its lock must not be released
+     */
+    static String aliveMessage( LockHolder holder, String strKill )
+    {
+        return "LiquibaseRunner : waiting for the changelog lock held by " + holder.describe( )
+                + "; its database session is alive, the migration is in progress. Only if that instance is known to be lost (node down), end its session: "
+                + strKill + ";";
+    }
+
+    /**
      * @param database
      *            the database
      * @return the end of the first WARN of a wait : when and how to release the lock, the statement alone on the last line
@@ -431,6 +727,11 @@ public class ChangelogLockService extends StandardLockService
      */
     static String releaseStatement( String strDbShortName, String strLockTable )
     {
+        return "UPDATE " + strLockTable + " SET " + releaseAssignment( strDbShortName ) + " WHERE id = 1";
+    }
+
+    private static String releaseAssignment( String strDbShortName )
+    {
         String strFalse;
         switch( StringUtils.defaultString( strDbShortName ).toLowerCase( Locale.ROOT ) )
         {
@@ -443,7 +744,7 @@ public class ChangelogLockService extends StandardLockService
                 // mysql, mariadb : LOCKED is a BIT(1) / TINYINT
                 strFalse = "0";
         }
-        return "UPDATE " + strLockTable + " SET locked = " + strFalse + ", lockgranted = NULL, lockedby = NULL WHERE id = 1";
+        return "locked = " + strFalse + ", lockgranted = NULL, lockedby = NULL";
     }
 
     /**
@@ -560,6 +861,12 @@ public class ChangelogLockService extends StandardLockService
         boolean isLocked( )
         {
             return _bLocked;
+        }
+
+        /** @return the LOCKEDBY column */
+        String getLockedBy( )
+        {
+            return _strLockedBy;
         }
 
         /** @return the holder, since when and for how long */

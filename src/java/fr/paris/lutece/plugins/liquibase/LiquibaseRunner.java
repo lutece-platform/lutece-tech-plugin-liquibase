@@ -116,6 +116,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
                     System.setProperty("liquibase.sql.logLevel", AppPropertiesService.getProperty(SQL_LOG_LEVEL, "DEBUG"));
                     // the wait for the changelog lock (LUT-36273), the liquibase default when the property is not set
                     ChangelogLockService.configureWaitTime(AppPropertiesService.getProperty(ChangelogLockService.PROPERTY_LOCK_WAIT));
+                    ChangelogLockService.enableSessionLock(AppPropertiesService.getPropertyBoolean(ChangelogLockService.PROPERTY_SESSION_LOCK, true));
 
                     boolean forceFailOnErrorFalse = !AppPropertiesService.getPropertyBoolean(FAIL_ON_ERROR, true);
                     resourceAccessor = new RegexpFilteringResourceAccessor(new ClassLoaderResourceAccessor(), helper, forceFailOnErrorFalse);
@@ -334,6 +335,8 @@ public class LiquibaseRunner implements IEarlyInitializationService
         LiquibaseRunnerContext.reportRefused();
         LiquibaseRunnerContext.reportAboveDeclared();
         syncUpgradeScripts(database, resourceAccessor, dryRunWriter);
+        // the datastore is written on other connections : not if this run lost its lock with its own
+        ChangelogLockService.checkStillHeld(database);
         // closing the context bumps plugin versions in the datastore
         // only if all went as planned
         LiquibaseRunnerContext.close();
