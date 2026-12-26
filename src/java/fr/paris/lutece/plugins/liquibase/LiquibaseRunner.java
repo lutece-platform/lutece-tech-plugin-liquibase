@@ -29,6 +29,7 @@ import liquibase.database.Database;
 import liquibase.database.DatabaseFactory;
 import liquibase.database.jvm.JdbcConnection;
 import liquibase.exception.DatabaseException;
+import liquibase.exception.MigrationFailedException;
 import liquibase.resource.ClassLoaderResourceAccessor;
 import liquibase.resource.ResourceAccessor;
 
@@ -134,11 +135,36 @@ public class LiquibaseRunner implements IEarlyInitializationService
                 execute(connection, database, resourceAccessor, dryRunFile);
             } catch (Throwable e)
             {
-                AppLogService.error("LiquibaseRunner failed", e);
-                throw new RuntimeException("LiquibaseRunner failed stopping startup process");
+                String strReason = failureReason(e);
+                AppLogService.error("LiquibaseRunner failed : " + strReason, e);
+                throw new RuntimeException("LiquibaseRunner failed stopping startup process : " + strReason);
             }
             AppLogService.info("LiquibaseRunner ended");
         }
+    }
+
+    /**
+     * Gives the reason of a failure on one line : the changeset and the statement that failed when a changeset failed (the message of
+     * liquibase holds them, several causes below the exception of the update), the message of the exception otherwise
+     *
+     * @param failure the failure of the run
+     * @return the reason
+     */
+    static String failureReason(Throwable failure)
+    {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause() == cause ? null : cause.getCause())
+        {
+            if (cause instanceof MigrationFailedException)
+            {
+                return oneLine(cause);
+            }
+        }
+        return oneLine(failure);
+    }
+
+    private static String oneLine(Throwable cause)
+    {
+        return String.valueOf(cause.getMessage() == null ? cause : cause.getMessage()).replaceAll("\\s+", " ").trim();
     }
 
     /**

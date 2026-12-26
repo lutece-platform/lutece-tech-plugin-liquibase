@@ -92,6 +92,7 @@ public class ChangelogLockServiceTest
             assertEquals( 1, count( text, "LiquibaseRunner : waiting for the changelog lock held by " + HOLDER + " since " ), text );
             assertTrue( text.contains( "(2 h 5 min)" ), text );
             assertTrue( text.contains( "; a run killed in the middle leaves it held, see the README" ), text );
+            assertStatementAloneOnItsLine( text );
         }
         database.close( );
     }
@@ -112,7 +113,7 @@ public class ChangelogLockServiceTest
             assertEquals( 1, count( text, "could not acquire the changelog lock" ), text );
             assertTrue( text.contains( "held by " + HOLDER + " since " ), text );
             assertTrue( text.contains( "Check first that no other instance is migrating this database" ), text );
-            assertStatementAloneOnItsLine( text );
+            assertEquals( 2, count( text, "\n" + HSQLDB_RELEASE + ";" ), "in the first WARN and in the ERROR : " + text );
         }
         // the statement given releases the lock
         Connection connection = ( (JdbcConnection) database.getConnection( ) ).getUnderlyingConnection( );
@@ -231,9 +232,25 @@ public class ChangelogLockServiceTest
             String text = log.text( );
             assertEquals( 1, count( text, "waiting for the changelog lock held by " + HOLDER ), text );
             assertEquals( 1, count( text, "could not acquire the changelog lock" ), text );
-            assertStatementAloneOnItsLine( text );
+            assertEquals( 2, count( text, "\n" + HSQLDB_RELEASE + ";" ), "in the first WARN and in the ERROR : " + text );
         }
         assertEquals( null, LiquibaseContextFixture.DATASTORE.get( "core.plugins.status.core.version" ), "nothing ran" );
+    }
+
+    @Test
+    public void failureNamesTheChangesetAndTheStatement( ) throws Exception
+    {
+        Database database = site( "lockreason" );
+        Files.write( _site.resolve( "sql/create_db_lutece_core.sql" ),
+                "--liquibase formatted sql\n--changeset core:1\nINSERT INTO not_there VALUES (1);\n".getBytes( StandardCharsets.UTF_8 ) );
+        Connection connection = ( (JdbcConnection) database.getConnection( ) ).getUnderlyingConnection( );
+        Exception failure = assertThrows( Exception.class,
+                ( ) -> LiquibaseRunner.execute( connection, database, new DirectoryResourceAccessor( _site ), (java.io.Writer) null ) );
+        String reason = LiquibaseRunner.failureReason( failure );
+        assertTrue( reason.contains( "create_db_lutece_core.sql::1::core" ), reason );
+        assertTrue( reason.contains( "INSERT INTO not_there VALUES (1)" ), reason );
+        assertFalse( reason.contains( "\n" ), reason );
+        assertEquals( "java.lang.IllegalStateException", LiquibaseRunner.failureReason( new IllegalStateException( ) ) );
     }
 
     @Test

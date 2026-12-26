@@ -92,8 +92,9 @@ public class ChangelogLockService extends StandardLockService
     }
 
     /**
-     * Tries to take the lock ; when it is held, logs who holds it at the first attempt of the wait, then every
-     * {@link #WARN_INTERVAL_MILLIS} ms while the wait goes on
+     * Tries to take the lock ; when it is held, logs who holds it at the first attempt of the wait, with the statement that releases
+     * the lock (a startup probe may kill the instance before the wait gives up), then every {@link #WARN_INTERVAL_MILLIS} ms while the
+     * wait goes on
      */
     @Override
     public boolean acquireLock( ) throws LockException
@@ -118,7 +119,8 @@ public class ChangelogLockService extends StandardLockService
         long lNow = System.currentTimeMillis( );
         if ( _lWaitStart == 0 || lNow - _lLastWarn >= WARN_INTERVAL_MILLIS )
         {
-            if ( _lWaitStart == 0 )
+            boolean bFirst = _lWaitStart == 0;
+            if ( bFirst )
             {
                 _lWaitStart = lNow;
             }
@@ -126,7 +128,7 @@ public class ChangelogLockService extends StandardLockService
             LockHolder holder = readHolder( database );
             if ( holder != null && holder.isLocked( ) )
             {
-                LOG_INIT.warn( waitMessage( holder ) );
+                LOG_INIT.warn( bFirst ? waitMessage( holder ) + releaseHint( database ) : waitMessage( holder ) );
             }
         }
         return false;
@@ -383,6 +385,17 @@ public class ChangelogLockService extends StandardLockService
     {
         return "LiquibaseRunner : waiting for the changelog lock held by " + holder.describe( )
                 + "; a run killed in the middle leaves it held, see the README";
+    }
+
+    /**
+     * @param database
+     *            the database
+     * @return the end of the first WARN of a wait : when and how to release the lock, the statement alone on the last line
+     */
+    static String releaseHint( Database database )
+    {
+        return ". If no instance is migrating this database (check the other replicas and a rolling update), release the lock with:\n"
+                + releaseStatement( database.getShortName( ), lockTableName( database ) ) + ";";
     }
 
     /**
