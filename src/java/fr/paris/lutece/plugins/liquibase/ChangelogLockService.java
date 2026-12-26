@@ -417,7 +417,7 @@ public class ChangelogLockService extends StandardLockService
     }
 
     /** the digest of a changeset and of its content : a changeset modified since is not the one the dead run applied */
-    private static String digest( ChangeSet changeSet )
+    static String digest( ChangeSet changeSet )
     {
         return SessionLock.hash( changeSet + "::" + changeSet.generateCheckSum( ChecksumVersion.latest( ) ) );
     }

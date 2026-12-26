@@ -293,7 +293,7 @@ public class LiquibaseRunnerContext
     private static boolean readEmptyDb(Connection connection) throws SQLException
     {
         final String emptyDbRequest = store.getProperty(SQL__EMPTY_DB);
-        return StringUtils.isBlank(emptyDbRequest) ? !hasTableBesides(connection, changelogTableName(), changelogLockTableName())
+        return StringUtils.isBlank(emptyDbRequest) ? !hasTableBesides(connection, changelogTableName(), changelogLockTableName(), StartedChangesets.TABLE)
                 : runQuery(connection, emptyDbRequest, r -> r.getInt(1)) == 0;
     }
 

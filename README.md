@@ -104,7 +104,7 @@ Check that the lock is free, then start again:
 SELECT locked, lockgranted, lockedby FROM databasechangeloglock; -- DATABASECHANGELOGLOCK on MySQL / MariaDB
 ```
 
-The changesets the killed run had not finished run again: on MySQL / MariaDB, whose DDL is not transactional, a changeset of several statements may have been applied in part and must be completed or undone by hand before the start.
+What becomes of the changeset the killed run had not finished is described below, case by case.
 
 Timings: this wait only limits a start that cannot tell whether the holder is alive (row without session mark, session lock disabled, other database). It must stay below the allowance of the startup probe (for Kubernetes `failureThreshold` x `periodSeconds`), so that the ERROR is written before the probe kills the pod, and the allowance of the probe must stay above the longest migration expected (a first install, a large upgrade), so that a second replica started during a migration waits for it instead of failing, and the probe does not kill the instance that migrates. The default wait is the liquibase one, 5 minutes: raise it with `liquibase.changelogLockWaitTimeInMinutes` when a migration may last longer, never lower it below the longest migration.
 
@@ -112,6 +112,64 @@ Never abort a run in the middle: it is what leaves the lock held and a changeset
 
 Deployment: install a new database (first start on an empty database) with a single replica, or with a job that runs the migration before the replicas start; scale out once it has started. Several replicas started together on an empty database are safe (they wait for the lock), but each one waits for the whole installation, which must then fit in the startup probe of every replica.
 
+
+## Interrupted migration: every case and what the plugin does
+
+Liquibase executes a changeset, commits it, then records it in `DATABASECHANGELOG` in a second transaction. PostgreSQL undoes the whole changeset when it is cut before the commit. MySQL and MariaDB undo the data (`INSERT`, `UPDATE`, `DELETE` on InnoDB tables) but commit each `CREATE`, `ALTER`, `DROP`, `RENAME` and `TRUNCATE` at once, with what precedes it in the changeset: what is done stays. The tables below give, for each case, what the next start does and what is left to do by hand.
+
+### Who has the lock
+
+| Case | What the plugin does | By hand |
+|---|---|---|
+| Several instances start together | The first one migrates, the others wait, then find the database up to date. | Nothing |
+| The migration lasts longer than `liquibase.changelogLockWaitTimeInMinutes` | The others go on waiting as long as the database session of the holder is alive. | Nothing; the startup probe must allow this time |
+| Server stopped normally (SIGTERM, pod deleted) | The run ends after the changeset in progress and gives the lock back. | Nothing |
+| Pod deleted by force, but its server still runs | Its database session is alive: the others wait. | Do not release the lock: check the sessions of the database first |
+| Server killed (SIGKILL, out of memory), connection cut | The database ends the session; the next start takes the lock over (WARN) and goes on, see the next table. | Nothing for the lock |
+| Network silent, or node lost | The database keeps the session until its own timeout: the others wait. The WARN gives the statement that ends the session. | End the session if the instance is known to be dead |
+| Lock left by a former version of the plugin or by another tool, database server changed, pooler in transaction mode, HSQLDB, session lock disabled | Nothing says whether the holder is alive: the start waits, then fails, with the release statement in the ERROR. | Check that no instance migrates, then release the lock |
+
+### What becomes of the changeset in progress
+
+| Where the run ended | PostgreSQL | MySQL / MariaDB | By hand |
+|---|---|---|---|
+| Between two changesets | The next start goes on. | The next start goes on. | Nothing |
+| Inside a changeset that only changes data | Undone, runs again. | Undone (InnoDB), runs again. With a precondition and several statements, the start stops all the same (last case): the plugin does not analyse the SQL. | Nothing, or see the last case |
+| After the commit of the changes, before the record in `DATABASECHANGELOG` | The lock row says that it is done: recorded as `MARK_RAN`, not run again (WARN). | The same. | Nothing |
+| Same, but the content of the changeset has changed since (another image) | It is not taken for the one applied: it runs again. | The same. | If it fails, complete or undo it |
+| Inside a changeset without precondition that creates or alters tables | Undone, runs again. | Runs again from its first statement (WARN). `DROP TABLE IF EXISTS` followed by `CREATE TABLE` repairs itself; an `ALTER` already applied fails (ERROR). | Only if it fails: complete or undo it |
+| Inside a changeset of a single statement | Undone, runs again. | The statement is applied or not: the precondition, if any, decides rightly. | Nothing, unless a statement without precondition was already applied and fails |
+| Inside a changeset of several statements **with a precondition**, killed or stopped by an SQL error | Undone, runs again. | **The start stops, at every start, until someone acts.** Without this, the precondition ("the table must not exist") would fail because of what is already there, and the changeset would be recorded without its end: tables missing, no error. | See below |
+
+A changeset declared `runInTransaction:false` is treated on PostgreSQL as on MySQL / MariaDB. With `failOnError:false` (or `liquibase.failOnError=false`), a changeset that fails is accepted by its author: the run goes on and nothing stops the next start.
+
+### A changeset with a precondition stopped in the middle
+
+On MySQL and MariaDB, before the first statement of a changeset of several statements whose preconditions have passed, the run writes a row in the table `liquibase_started_changeset`, and deletes it in the transaction that commits the changes. The table is created the first time it is needed. A start that finds a row left stops, HTTP 503, with an ERROR on the `lutece.init` logger that names the changeset and its file. Releasing the changelog lock does not clear it, neither does another image.
+
+First installation: empty the schema and start again. Otherwise:
+
+1. Read the name of the changeset in the ERROR, or in the table:
+
+   ```sql
+   SELECT changeset, started_at FROM liquibase_started_changeset WHERE resolved = 0;
+   ```
+
+2. Open its SQL file and compare it with the database: tables, columns, indexes, constraints, data.
+3. Either complete what is missing, or undo what was done (the changeset then runs again from its first statement). When the database holds none of its changes, there is nothing to undo.
+4. Declare it resolved, with the statement of the ERROR:
+
+   ```sql
+   UPDATE liquibase_started_changeset SET resolved = 1 WHERE digest = '<digest>';
+   ```
+
+5. Start again. A WARN names the changeset; its precondition is evaluated again. If the changeset was completed, it is recorded as `MARK_RAN`; if it was undone, it is executed. The row is deleted at the end of the run.
+
+Never declare a changeset resolved without having completed or undone it: it would be recorded without its end, and only the WARN would keep a trace of it.
+
+### Writing SQL files that do not stop in the middle
+
+One `CREATE`, `ALTER` or `DROP` per changeset, each with its own precondition: such a changeset cannot be half applied. Put the data in a separate changeset. Do not split a changeset of a released version: its checksum and its identifier are already recorded in the databases.
 
 # SQL dialects: the rewriting rules of build-config
 

@@ -244,6 +244,11 @@ public class LiquibaseRunner implements IEarlyInitializationService
                 try (ShutdownSignal signal = ShutdownSignal.open();
                         ChangelogLockService.RunLock runLock = lockForRun(connection, database, dryRunWriter == null))
                 {
+                    if (dryRunWriter == null)
+                    {
+                        // before anything is read or written : a changeset left in the middle must not be skipped by its own precondition
+                        StartedChangesets.check(connection);
+                    }
                     // PostgreSQL : the sequences do not follow the explicit ids inserted by the scripts (LUT-36235)
                     boolean bResetSequences = dryRunWriter == null && isPostgresql(connection);
                     // after a run killed in the middle they are always checked : what it executed is not counted here
@@ -251,6 +256,10 @@ public class LiquibaseRunner implements IEarlyInitializationService
                             ? PostgresqlSequences.executedChangesets(connection) : -1;
                     runChangelogs(liquibase, database, resourceAccessor, dryRunOutput);
                     ChangelogLockService.runCompleted(database);
+                    if (dryRunWriter == null)
+                    {
+                        StartedChangesets.runCompleted(connection);
+                    }
                     if (bResetSequences)
                     {
                         PostgresqlSequences.afterRun(connection, nExecutedBefore);

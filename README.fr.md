@@ -104,7 +104,7 @@ Vérifier que le verrou est libre, puis redémarrer :
 SELECT locked, lockgranted, lockedby FROM databasechangeloglock; -- DATABASECHANGELOGLOCK sous MySQL / MariaDB
 ```
 
-Les changesets que le run tué n'avait pas terminés sont rejoués : sous MySQL / MariaDB, dont le DDL n'est pas transactionnel, un changeset de plusieurs instructions peut avoir été appliqué en partie et doit être complété ou défait à la main avant le démarrage.
+Ce que devient le changeset que le run tué n'avait pas terminé est décrit plus bas, cas par cas.
 
 Délais : cette attente ne limite qu'un démarrage qui ne peut pas savoir si le détenteur est vivant (ligne sans marque de session, verrou de session désactivé, autre base). Elle doit rester inférieure au délai accordé par la sonde de démarrage (pour Kubernetes `failureThreshold` x `periodSeconds`), pour que l'ERROR soit écrite avant que la sonde ne tue le pod, et le délai de la sonde doit rester supérieur à la plus longue migration attendue (première installation, grosse montée de version), pour qu'un second réplica démarré pendant une migration l'attende au lieu d'échouer, et que la sonde ne tue pas l'instance qui migre. L'attente par défaut est celle de liquibase, 5 minutes : l'augmenter avec `liquibase.changelogLockWaitTimeInMinutes` quand une migration peut durer plus longtemps, ne jamais la descendre sous la plus longue migration.
 
@@ -112,6 +112,64 @@ Ne jamais interrompre un run en cours : c'est ce qui laisse le verrou pris et un
 
 Déploiement : installer une nouvelle base (premier démarrage sur une base vide) avec un seul réplica, ou avec un job qui lance la migration avant le démarrage des réplicas ; augmenter le nombre de réplicas une fois le démarrage terminé. Plusieurs réplicas démarrés ensemble sur une base vide ne cassent rien (ils attendent le verrou), mais chacun attend toute l'installation, qui doit alors tenir dans la sonde de démarrage de chaque réplica.
 
+
+## Migration interrompue : tous les cas et ce que fait le plugin
+
+Liquibase exécute un changeset, le valide, puis l'enregistre dans `DATABASECHANGELOG` dans une seconde transaction. PostgreSQL annule tout le changeset quand il est coupé avant la validation. MySQL et MariaDB annulent les données (`INSERT`, `UPDATE`, `DELETE` sur des tables InnoDB) mais valident aussitôt chaque `CREATE`, `ALTER`, `DROP`, `RENAME` et `TRUNCATE`, avec ce qui le précède dans le changeset : ce qui est fait reste. Les tableaux ci-dessous donnent, pour chaque cas, ce que fait le démarrage suivant et ce qui reste à faire à la main.
+
+### Qui a le verrou
+
+| Cas | Ce que fait le plugin | À la main |
+|---|---|---|
+| Plusieurs instances démarrent ensemble | La première migre, les autres attendent, puis trouvent la base à jour. | Rien |
+| La migration dure plus que `liquibase.changelogLockWaitTimeInMinutes` | Les autres continuent d'attendre tant que la session de base du détenteur est vivante. | Rien ; la sonde de démarrage doit laisser ce temps |
+| Serveur arrêté normalement (SIGTERM, pod supprimé) | Le run se termine après le changeset en cours et rend le verrou. | Rien |
+| Pod supprimé de force, mais dont le serveur tourne encore | Sa session de base est vivante : les autres attendent. | Ne pas libérer le verrou : vérifier d'abord les sessions de la base |
+| Serveur tué (SIGKILL, mémoire épuisée), connexion coupée | La base termine la session ; le démarrage suivant reprend le verrou (WARN) et continue, voir le tableau suivant. | Rien pour le verrou |
+| Réseau muet, ou nœud perdu | La base garde la session jusqu'à son propre délai : les autres attendent. Le WARN donne l'instruction qui termine la session. | Terminer la session si l'instance est morte à coup sûr |
+| Verrou laissé par une version antérieure du plugin ou par un autre outil, serveur de base changé, gestionnaire de connexions en mode transaction, HSQLDB, verrou de session désactivé | Rien ne dit si le détenteur est vivant : le démarrage attend, puis échoue, avec l'instruction de libération dans l'ERROR. | Vérifier qu'aucune instance ne migre, puis libérer le verrou |
+
+### Ce que devient le changeset en cours
+
+| Où le run s'est arrêté | PostgreSQL | MySQL / MariaDB | À la main |
+|---|---|---|---|
+| Entre deux changesets | Le démarrage suivant continue. | Le démarrage suivant continue. | Rien |
+| Dans un changeset qui ne modifie que des données | Annulé, rejoué. | Annulé (InnoDB), rejoué. Avec une précondition et plusieurs instructions, le démarrage s'arrête quand même (dernier cas) : le plugin n'analyse pas le SQL. | Rien, ou voir le dernier cas |
+| Après la validation des changements, avant l'enregistrement dans `DATABASECHANGELOG` | La ligne de verrou dit qu'il est fait : enregistré en `MARK_RAN`, pas rejoué (WARN). | Pareil. | Rien |
+| Pareil, mais le contenu du changeset a changé depuis (autre image) | Il n'est pas pris pour celui qui a été appliqué : il est rejoué. | Pareil. | S'il échoue, le compléter ou le défaire |
+| Dans un changeset sans précondition qui crée ou modifie des tables | Annulé, rejoué. | Rejoué depuis sa première instruction (WARN). `DROP TABLE IF EXISTS` suivi de `CREATE TABLE` se répare seul ; un `ALTER` déjà appliqué échoue (ERROR). | Seulement s'il échoue : le compléter ou le défaire |
+| Dans un changeset d'une seule instruction | Annulé, rejoué. | L'instruction est appliquée ou non : la précondition, s'il y en a une, décide juste. | Rien, sauf si une instruction sans précondition était déjà appliquée et échoue |
+| Dans un changeset de plusieurs instructions **avec une précondition**, tué ou arrêté par une erreur SQL | Annulé, rejoué. | **Le démarrage s'arrête, à chaque démarrage, tant que personne n'intervient.** Sans cela, la précondition (« la table ne doit pas exister ») échouerait à cause de ce qui est déjà là, et le changeset serait enregistré sans sa fin : tables manquantes, aucune erreur. | Voir ci-dessous |
+
+Un changeset déclaré `runInTransaction:false` est traité sous PostgreSQL comme sous MySQL / MariaDB. Avec `failOnError:false` (ou `liquibase.failOnError=false`), l'échec d'un changeset est accepté par son auteur : le run continue et rien n'arrête le démarrage suivant.
+
+### Un changeset avec précondition arrêté en cours
+
+Sous MySQL et MariaDB, avant la première instruction d'un changeset de plusieurs instructions dont les préconditions sont remplies, le run écrit une ligne dans la table `liquibase_started_changeset`, et la supprime dans la transaction qui valide les changements. La table est créée la première fois qu'elle est nécessaire. Un démarrage qui trouve une ligne restante s'arrête, HTTP 503, avec une ERROR sur le logger `lutece.init` qui nomme le changeset et son fichier. Libérer le verrou du changelog ne l'efface pas, changer d'image non plus.
+
+Première installation : vider le schéma et redémarrer. Sinon :
+
+1. Lire le nom du changeset dans l'ERROR, ou dans la table :
+
+   ```sql
+   SELECT changeset, started_at FROM liquibase_started_changeset WHERE resolved = 0;
+   ```
+
+2. Ouvrir son fichier SQL et le comparer avec la base : tables, colonnes, index, contraintes, données.
+3. Soit compléter ce qui manque, soit défaire ce qui a été fait (le changeset est alors rejoué depuis sa première instruction). Si la base ne contient aucun de ses changements, il n'y a rien à défaire.
+4. Le déclarer résolu, avec l'instruction de l'ERROR :
+
+   ```sql
+   UPDATE liquibase_started_changeset SET resolved = 1 WHERE digest = '<digest>';
+   ```
+
+5. Redémarrer. Un WARN nomme le changeset ; sa précondition est réévaluée. S'il a été complété, il est enregistré en `MARK_RAN` ; s'il a été défait, il est exécuté. La ligne est supprimée à la fin du run.
+
+Ne jamais déclarer un changeset résolu sans l'avoir complété ou défait : il serait enregistré sans sa fin, et seul le WARN en garderait la trace.
+
+### Écrire des fichiers SQL qui ne s'arrêtent pas en cours
+
+Un seul `CREATE`, `ALTER` ou `DROP` par changeset, chacun avec sa précondition : un tel changeset ne peut pas être appliqué à moitié. Mettre les données dans un changeset à part. Ne pas découper un changeset d'une version publiée : son empreinte et son identifiant sont déjà enregistrés dans les bases.
 
 # Dialectes SQL : les règles de réécriture de build-config
 

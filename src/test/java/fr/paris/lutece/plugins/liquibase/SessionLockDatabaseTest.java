@@ -101,6 +101,10 @@ public class SessionLockDatabaseTest
         sql( "DROP TABLE IF EXISTS " + TABLE );
         sql( "DROP TABLE IF EXISTS " + CHANGELOG );
         sql( "DROP TABLE IF EXISTS lq_cut" );
+        for ( String table : new String [ ] { "lq_mid_a", "lq_mid_b", StartedChangesets.TABLE } )
+        {
+            sql( "DROP TABLE IF EXISTS " + table );
+        }
         LockServiceFactory.getInstance( ).resetAll( );
     }
 
@@ -433,5 +437,91 @@ public class SessionLockDatabaseTest
         }
         assertNull( value( "SELECT exectype FROM " + CHANGELOG + " WHERE id = 'data'" ) );
         next.close( );
+    }
+
+    private static final String MIDDLE = "-- liquibase formatted sql\n-- changeset cut:middle\n-- preconditions onFail:MARK_RAN onError:WARN\n"
+            + "-- precondition-sql-check expectedResult:0 SELECT COUNT(1) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = "
+            + ( POSTGRESQL ? "current_schema()" : "database()" ) + " AND TABLE_NAME = 'lq_mid_a'\n" + "CREATE TABLE lq_mid_a (id int PRIMARY KEY);\n"
+            + ( POSTGRESQL ? "SELECT pg_sleep(6);\n" : "DO SLEEP(6);\n" ) + "CREATE TABLE lq_mid_b (id int PRIMARY KEY);\n";
+
+    /** a run whose session the database server ends between the two CREATE of a changeset with a precondition */
+    private static void killBetweenTwoCreates( Path dir ) throws Exception
+    {
+        Files.writeString( dir.resolve( "cut.sql" ), MIDDLE );
+        Database killed = open( URL );
+        long lSession = SessionLock.of( killed ).getSession( );
+        ChangelogLockService.lockForRun( killed );
+        CompletableFuture<Void> run = CompletableFuture.runAsync( ( ) -> {
+            try
+            {
+                update( killed, dir, new RunGuard( ) );
+            }
+            catch( Exception e )
+            {
+                throw new CompletionException( e );
+            }
+        } );
+        String sleeping = POSTGRESQL ? "SELECT COUNT(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE '%pg_sleep%' AND pid = " + lSession
+                : "SELECT COUNT(*) FROM information_schema.processlist WHERE info LIKE '%SLEEP%' AND id = " + lSession;
+        for ( int i = 0; !"1".equals( value( sleeping ) ); i++ )
+        {
+            assertTrue( i < 200 && !run.isDone( ), "the changeset never reached its second statement" );
+            Thread.sleep( 50 );
+        }
+        if ( POSTGRESQL )
+        {
+            value( "SELECT pg_terminate_backend(" + lSession + ")" );
+        }
+        else
+        {
+            sql( "KILL " + lSession );
+        }
+        assertThrows( ExecutionException.class, ( ) -> run.get( 30, TimeUnit.SECONDS ) );
+    }
+
+    private static String tables( ) throws Exception
+    {
+        return value( "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = " + ( POSTGRESQL ? "current_schema()" : "database()" )
+                + " AND table_name IN ('lq_mid_a', 'lq_mid_b')" );
+    }
+
+    @Test
+    public void changesetKilledBetweenTwoCreatesIsNeverSkippedInSilence( @TempDir Path dir ) throws Exception
+    {
+        killBetweenTwoCreates( dir );
+        Database next = open( URL );
+        try ( ChangelogLockService.RunLock lock = lockAfterDeath( next ) )
+        {
+            if ( POSTGRESQL )
+            {
+                assertEquals( "0", tables( ), "undone" );
+                StartedChangesets.check( connection( next ) );
+                update( next, dir, new RunGuard( ) );
+                assertEquals( "2", tables( ) );
+                assertEquals( "EXECUTED", value( "SELECT exectype FROM " + CHANGELOG + " WHERE id = 'middle'" ) );
+                return;
+            }
+            assertEquals( "1", tables( ), "the first table stays" );
+            assertThrows( IllegalStateException.class, ( ) -> StartedChangesets.check( connection( next ) ) );
+        }
+        finally
+        {
+            next.close( );
+        }
+        // the usual release of the lock does not lose it, nor another start
+        sql( "UPDATE " + TABLE + " SET locked = 0, lockgranted = NULL, lockedby = NULL WHERE id = 1" );
+        Database later = open( URL );
+        try ( ChangelogLockService.RunLock lock = ChangelogLockService.lockForRun( later ) )
+        {
+            assertThrows( IllegalStateException.class, ( ) -> StartedChangesets.check( connection( later ) ) );
+            sql( "CREATE TABLE lq_mid_b (id int PRIMARY KEY)" );
+            sql( "UPDATE " + StartedChangesets.TABLE + " SET resolved = 1" );
+            StartedChangesets.check( connection( later ) );
+            update( later, dir, new RunGuard( ) );
+            StartedChangesets.runCompleted( connection( later ) );
+        }
+        assertEquals( "MARK_RAN", value( "SELECT exectype FROM " + CHANGELOG + " WHERE id = 'middle'" ) );
+        assertEquals( "0", value( "SELECT COUNT(*) FROM " + StartedChangesets.TABLE ) );
+        later.close( );
     }
 }
