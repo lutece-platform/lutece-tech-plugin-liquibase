@@ -246,8 +246,11 @@ public class LiquibaseRunner implements IEarlyInitializationService
                 {
                     // PostgreSQL : the sequences do not follow the explicit ids inserted by the scripts (LUT-36235)
                     boolean bResetSequences = dryRunWriter == null && isPostgresql(connection);
-                    int nExecutedBefore = bResetSequences ? PostgresqlSequences.executedChangesets(connection) : 0;
+                    // after a run killed in the middle they are always checked : what it executed is not counted here
+                    int nExecutedBefore = bResetSequences && !ChangelogLockService.isTakenOver(database)
+                            ? PostgresqlSequences.executedChangesets(connection) : -1;
                     runChangelogs(liquibase, database, resourceAccessor, dryRunOutput);
+                    ChangelogLockService.runCompleted(database);
                     if (bResetSequences)
                     {
                         PostgresqlSequences.afterRun(connection, nExecutedBefore);

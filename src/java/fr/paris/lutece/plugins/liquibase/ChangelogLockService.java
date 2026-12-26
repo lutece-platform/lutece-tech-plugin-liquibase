@@ -15,10 +15,13 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import liquibase.ChecksumVersion;
 import liquibase.GlobalConfiguration;
 import liquibase.Scope;
 import liquibase.changelog.ChangeLogHistoryServiceFactory;
 import liquibase.changelog.ChangeSet;
+import liquibase.changelog.DatabaseChangeLog;
+import liquibase.changelog.visitor.ChangeExecListener;
 import liquibase.database.Database;
 import liquibase.database.ObjectQuotingStrategy;
 import liquibase.database.core.DB2Database;
@@ -27,12 +30,14 @@ import liquibase.database.core.PostgresDatabase;
 import liquibase.database.jvm.JdbcConnection;
 import liquibase.exception.DatabaseException;
 import liquibase.exception.LockException;
+import liquibase.exception.PreconditionFailedException;
 import liquibase.executor.Executor;
 import liquibase.executor.ExecutorService;
 import liquibase.executor.jvm.ChangelogJdbcMdcListener;
 import liquibase.lockservice.LockService;
 import liquibase.lockservice.LockServiceFactory;
 import liquibase.lockservice.StandardLockService;
+import liquibase.precondition.core.PreconditionContainer;
 import liquibase.statement.core.CreateDatabaseChangeLogLockTableStatement;
 import liquibase.statement.core.InsertStatement;
 
@@ -60,6 +65,10 @@ import liquibase.statement.core.InsertStatement;
  * {@link SessionLock}), and says so in LOCKEDBY (see {@link LockMark}). A run that waits takes the row over when it gets the session lock
  * its holder had : the database gave it back because the connection of the holder is dead. A holder alive keeps the row, however slow. A
  * row without mark, or marked on another database server, is waited for as before.
+ *
+ * Liquibase commits the changes of a changeset, then records it in DATABASECHANGELOG in a second transaction. A run that dies between the
+ * two leaves a changeset applied and not recorded, which cannot run again (duplicate key). The mark of the row therefore says, in the
+ * transaction of the changes, that the changeset is done : the run that takes the row over records it instead of running it again.
  */
 public class ChangelogLockService extends StandardLockService
 {
@@ -102,16 +111,24 @@ public class ChangelogLockService extends StandardLockService
     {
         private final SessionLock _lock;
         private LockMark _mark;
+        /** the mark noted in the transaction of the changes in progress, null until then and once they are recorded */
+        private LockMark _completed;
         /** the digest of the changeset a dead run left in the middle, null if none */
         private final String _strInterrupted;
         /** set once this run executes that changeset again */
         private boolean _bInterruptedRunsAgain;
+        /** the digest of the changeset a dead run committed, perhaps without recording it, null if none or once this run has recorded it */
+        private String _strDone;
+        /** whether the row was taken over from a dead run */
+        private final boolean _bTakenOver;
 
-        Holding( SessionLock lock, LockMark mark, String strInterrupted )
+        Holding( SessionLock lock, LockMark mark, LockMark takenOver )
         {
             _lock = lock;
             _mark = mark;
-            _strInterrupted = strInterrupted;
+            _bTakenOver = takenOver != null;
+            _strInterrupted = _bTakenOver ? takenOver.changeset( ) : null;
+            _strDone = _bTakenOver ? takenOver.done( ) : null;
         }
     }
 
@@ -253,17 +270,9 @@ public class ChangelogLockService extends StandardLockService
      */
     private static boolean updateRow( Database database, String strAssignment, String strExpected, String... strNew )
     {
-        Connection connection = ( (JdbcConnection) database.getConnection( ) ).getUnderlyingConnection( );
-        try ( PreparedStatement statement = connection
-                .prepareStatement( "UPDATE " + lockTableName( database ) + " SET " + strAssignment + " WHERE id = 1 AND lockedby = ?" ) )
+        try
         {
-            int nIndex = 1;
-            for ( String strValue : strNew )
-            {
-                statement.setString( nIndex++, strValue );
-            }
-            statement.setString( nIndex, strExpected );
-            boolean bUpdated = statement.executeUpdate( ) == 1;
+            boolean bUpdated = executeUpdate( database, strAssignment, strExpected, strNew );
             database.commit( );
             return bUpdated;
         }
@@ -274,6 +283,23 @@ public class ChangelogLockService extends StandardLockService
         }
     }
 
+    /** Same, in the transaction in progress, without a commit */
+    private static boolean executeUpdate( Database database, String strAssignment, String strExpected, String... strNew ) throws SQLException
+    {
+        Connection connection = ( (JdbcConnection) database.getConnection( ) ).getUnderlyingConnection( );
+        try ( PreparedStatement statement = connection
+                .prepareStatement( "UPDATE " + lockTableName( database ) + " SET " + strAssignment + " WHERE id = 1 AND lockedby = ?" ) )
+        {
+            int nIndex = 1;
+            for ( String strValue : strNew )
+            {
+                statement.setString( nIndex++, strValue );
+            }
+            statement.setString( nIndex, strExpected );
+            return statement.executeUpdate( ) == 1;
+        }
+    }
+
     /**
      * Takes the session lock of the run once its row is taken, and marks the row with it
      *
@@ -281,12 +307,11 @@ public class ChangelogLockService extends StandardLockService
      */
     private Holding hold( )
     {
-        String strInterrupted = _takenOver == null ? null : _takenOver.changeset( );
         SessionLock lock = sessionLock( );
         LockHolder row = lock == null ? null : readHolder( database );
         if ( row == null )
         {
-            return new Holding( null, null, strInterrupted );
+            return new Holding( null, null, _takenOver );
         }
         for ( int i = 1; !lock.tryAcquire( ) && i < SESSION_LOCK_ATTEMPTS; i++ )
         {
@@ -300,14 +325,15 @@ public class ChangelogLockService extends StandardLockService
                 break;
             }
         }
-        LockMark mark = new LockMark( row.getLockedBy( ), lock.getServer( ), lock.getSession( ), null );
+        LockMark mark = new LockMark( row.getLockedBy( ), lock.getServer( ), lock.getSession( ),
+                _takenOver == null ? null : _takenOver.changeset( ), _takenOver == null ? null : _takenOver.done( ) );
         if ( lock.isHeld( ) && updateRow( database, "lockedby = ?", row.getLockedBy( ), mark.toString( ) ) )
         {
-            return new Holding( lock, mark, strInterrupted );
+            return new Holding( lock, mark, _takenOver );
         }
         lock.release( );
         LOG_INIT.warn( "LiquibaseRunner : the session lock of the run could not be taken : if this run is killed, its lock will have to be released by hand" );
-        return new Holding( null, null, strInterrupted );
+        return new Holding( null, null, _takenOver );
     }
 
     /**
@@ -342,14 +368,22 @@ public class ChangelogLockService extends StandardLockService
         {
             return;
         }
+        holding._completed = null;
         if ( holding._mark != null )
         {
-            LockMark mark = holding._mark.during( changeSet.toString( ) );
+            LockMark mark = holding._mark.during( changeSet.toString( ), holding._strDone );
             if ( !mark.equals( holding._mark ) && !updateRow( database, "lockedby = ?", holding._mark.toString( ), mark.toString( ) ) )
             {
                 throw new IllegalStateException( "the changelog lock row is no longer the one of this run" );
             }
             holding._mark = mark;
+        }
+        if ( holding._strDone != null && digest( changeSet ).equals( holding._strDone ) )
+        {
+            LOG_INIT.warn( "LiquibaseRunner : the former run applied and committed the changeset {} and ended before it was recorded : it is recorded "
+                    + "(MARK_RAN), not run again", changeSet );
+            changeSet.setPreconditions( new AlreadyApplied( ) );
+            return;
         }
         holding._bInterruptedRunsAgain = SessionLock.hash( changeSet.toString( ) ).equals( holding._strInterrupted );
         if ( holding._bInterruptedRunsAgain )
@@ -364,6 +398,112 @@ public class ChangelogLockService extends StandardLockService
                 LOG_INIT.warn( "LiquibaseRunner : the changeset {} was in progress when the former run ended, it may be applied in part : it runs again", changeSet );
             }
         }
+    }
+
+    /** The precondition of a changeset a dead run applied : liquibase records it as MARK_RAN, and does not execute it */
+    private static final class AlreadyApplied extends PreconditionContainer
+    {
+        AlreadyApplied( )
+        {
+            setOnFail( FailOption.MARK_RAN );
+        }
+
+        @Override
+        public void check( Database database, DatabaseChangeLog changeLog, ChangeSet changeSet, ChangeExecListener listener )
+                throws PreconditionFailedException
+        {
+            throw new PreconditionFailedException( "applied and committed by the former run, which ended before it was recorded", changeLog, this );
+        }
+    }
+
+    /** the digest of a changeset and of its content : a changeset modified since is not the one the dead run applied */
+    private static String digest( ChangeSet changeSet )
+    {
+        return SessionLock.hash( changeSet + "::" + changeSet.generateCheckSum( ChecksumVersion.latest( ) ) );
+    }
+
+    /**
+     * The changes of a changeset are applied, liquibase is about to commit them : notes it in the lock row, in the same transaction.
+     *
+     * @param database
+     *            the database of the run
+     * @param changeSet
+     *            the changeset
+     */
+    static void changesCompleted( Database database, ChangeSet changeSet )
+    {
+        Holding holding = HELD_BY_RUNNER.get( database );
+        if ( holding == null || holding._mark == null )
+        {
+            return;
+        }
+        LockMark completed = holding._mark.completed( digest( changeSet ) );
+        boolean bNoted;
+        try
+        {
+            bNoted = executeUpdate( database, "lockedby = ?", holding._mark.toString( ), completed.toString( ) );
+        }
+        catch( SQLException e )
+        {
+            throw new IllegalStateException( "the end of the changeset could not be noted in the changelog lock row", e );
+        }
+        if ( !bNoted )
+        {
+            throw new IllegalStateException( "the changelog lock row is no longer the one of this run" );
+        }
+        holding._completed = completed;
+    }
+
+    /**
+     * A changeset is recorded in DATABASECHANGELOG : its changes are committed, and the mark noted with them.
+     *
+     * @param database
+     *            the database of the run
+     * @param changeSet
+     *            the changeset
+     */
+    static void changesetRecorded( Database database, ChangeSet changeSet )
+    {
+        Holding holding = HELD_BY_RUNNER.get( database );
+        if ( holding == null )
+        {
+            return;
+        }
+        if ( holding._completed != null )
+        {
+            holding._mark = holding._completed;
+            holding._completed = null;
+        }
+        if ( holding._strDone != null && digest( changeSet ).equals( holding._strDone ) )
+        {
+            holding._strDone = null;
+        }
+    }
+
+    /**
+     * All the changesets are recorded : nothing is left of the run taken over, if any.
+     *
+     * @param database
+     *            the database of the run
+     */
+    static void runCompleted( Database database )
+    {
+        Holding holding = HELD_BY_RUNNER.get( database );
+        if ( holding != null )
+        {
+            holding._strDone = null;
+        }
+    }
+
+    /**
+     * @param database
+     *            the database of the run
+     * @return whether the run took the lock over from a run that died
+     */
+    static boolean isTakenOver( Database database )
+    {
+        Holding holding = HELD_BY_RUNNER.get( database );
+        return holding != null && holding._bTakenOver;
     }
 
     /**
@@ -639,11 +779,17 @@ public class ChangelogLockService extends StandardLockService
     {
         try
         {
-            if ( !updateRow( database, releaseAssignment( database.getShortName( ) ), holding._mark.toString( ) ) )
+            if ( holding._strDone != null )
             {
-                LOG_INIT.warn( "LiquibaseRunner : the changelog lock could not be given back at the end of the run, its database session has ended : "
-                        + "the next run takes it over" );
+                // this run ends before the changeset a dead run left to record : the row keeps its mark, the next run takes it over
+                LOG_INIT.info( "LiquibaseRunner : a changeset of a former run is still to record, the changelog lock row is left to the next run" );
             }
+            else
+                if ( !updateRow( database, releaseAssignment( database.getShortName( ) ), holding._mark.toString( ) ) )
+                {
+                    LOG_INIT.warn( "LiquibaseRunner : the changelog lock could not be given back at the end of the run, its database session has ended : "
+                            + "the next run takes it over" );
+                }
             holding._lock.release( );
         }
         finally

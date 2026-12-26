@@ -12,6 +12,8 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
@@ -24,13 +26,19 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.io.TempDir;
 
+import liquibase.Contexts;
+import liquibase.Liquibase;
+import liquibase.change.Change;
 import liquibase.changelog.ChangeSet;
+import liquibase.changelog.DatabaseChangeLog;
 import liquibase.database.Database;
 import liquibase.database.DatabaseFactory;
 import liquibase.database.jvm.JdbcConnection;
 import liquibase.exception.LockException;
 import liquibase.lockservice.LockServiceFactory;
+import liquibase.resource.DirectoryResourceAccessor;
 
 /**
  * The takeover of the changelog lock of a dead run, on a real MariaDB, MySQL or PostgreSQL. Opt-in, on an empty schema of its own :
@@ -45,6 +53,7 @@ public class SessionLockDatabaseTest
     private static final boolean POSTGRESQL = String.valueOf( URL ).startsWith( "jdbc:postgresql:" );
     // the names of the tables are case sensitive on MySQL and MariaDB on Linux
     private static final String TABLE = POSTGRESQL ? "databasechangeloglock" : "DATABASECHANGELOGLOCK";
+    private static final String CHANGELOG = POSTGRESQL ? "databasechangelog" : "DATABASECHANGELOG";
     private static final ChangeSet BLOG = new ChangeSet( "create_db_blog.sql", "blog", false, false, "sql/plugins/blog/plugin/create_db_blog.sql", null, null,
             null );
 
@@ -90,6 +99,8 @@ public class SessionLockDatabaseTest
         System.setProperty( ChangelogLockService.LIQUIBASE_LOCK_WAIT, "0" );
         System.setProperty( "liquibase.changelogLockPollRate", "0" );
         sql( "DROP TABLE IF EXISTS " + TABLE );
+        sql( "DROP TABLE IF EXISTS " + CHANGELOG );
+        sql( "DROP TABLE IF EXISTS lq_cut" );
         LockServiceFactory.getInstance( ).resetAll( );
     }
 
@@ -245,8 +256,8 @@ public class SessionLockDatabaseTest
         SessionLock mine = SessionLock.of( first );
         String [ ] rows = {
                 // another version of the plugin, another tool ; another database server ; the same session, seen through a pooler
-                "lutece-0 (10.1.2.3)", new LockMark( "lutece-0", "elsewhere:3306", 1, null ).toString( ),
-                new LockMark( "lutece-0", mine.getServer( ), mine.getSession( ), null ).toString( )
+                "lutece-0 (10.1.2.3)", new LockMark( "lutece-0", "elsewhere:3306", 1, null, null ).toString( ),
+                new LockMark( "lutece-0", mine.getServer( ), mine.getSession( ), null, null ).toString( )
         };
         for ( String row : rows )
         {
@@ -306,5 +317,121 @@ public class SessionLockDatabaseTest
         second.release( );
         one.close( );
         two.close( );
+    }
+
+    private static final String CUT = "-- liquibase formatted sql\n-- changeset cut:table\nCREATE TABLE lq_cut (id int PRIMARY KEY);\n"
+            + "-- changeset cut:data\nINSERT INTO lq_cut VALUES (1);\nINSERT INTO lq_cut VALUES (2);\n"
+            + "-- changeset cut:next\nINSERT INTO lq_cut VALUES (3);\n";
+
+    private static void update( Database database, Path dir, RunGuard guard ) throws Exception
+    {
+        Liquibase liquibase = new Liquibase( "cut.sql", new DirectoryResourceAccessor( dir ), database );
+        liquibase.setChangeExecListener( guard );
+        liquibase.update( new Contexts( ) );
+    }
+
+    private static String value( String query ) throws Exception
+    {
+        try ( Connection connection = DriverManager.getConnection( URL, System.getProperty( "lqlock.user" ), System.getProperty( "lqlock.password" ) );
+                Statement statement = connection.createStatement( );
+                ResultSet result = statement.executeQuery( query ) )
+        {
+            return result.next( ) ? result.getString( 1 ) : null;
+        }
+    }
+
+    /** a run whose connection is cut at the end of the changes of the changeset cut:data, before or after their commit */
+    private static void cutRun( Path dir, boolean bCommitted ) throws Exception
+    {
+        Files.writeString( dir.resolve( "cut.sql" ), CUT );
+        Database killed = open( URL );
+        ChangelogLockService.lockForRun( killed );
+        assertThrows( Exception.class, ( ) -> update( killed, dir, new RunGuard( )
+        {
+            @Override
+            public void ran( Change change, ChangeSet changeSet, DatabaseChangeLog changeLog, Database database )
+            {
+                super.ran( change, changeSet, changeLog, database );
+                if ( "data".equals( changeSet.getId( ) ) )
+                {
+                    try
+                    {
+                        if ( bCommitted )
+                        {
+                            connection( database ).commit( );
+                        }
+                        kill( database );
+                    }
+                    catch( SQLException e )
+                    {
+                        throw new IllegalStateException( e );
+                    }
+                }
+            }
+        } ) );
+        assertNull( value( "SELECT exectype FROM " + CHANGELOG + " WHERE id = 'data'" ), "not recorded" );
+    }
+
+    @Test
+    public void changesetCommittedAndNotRecordedIsRecordedByTheNextRun( @TempDir Path dir ) throws Exception
+    {
+        cutRun( dir, true );
+        assertEquals( "2", value( "SELECT COUNT(*) FROM lq_cut" ) );
+        assertNotNull( LockMark.parse( lockedBy( ) ).done( ), lockedBy( ) );
+
+        // a run that takes over and ends before that changeset leaves the information to the next one
+        Database stopped = open( URL );
+        lockAfterDeath( stopped ).close( );
+        stopped.close( );
+        assertNotNull( LockMark.parse( lockedBy( ) ).done( ), lockedBy( ) );
+
+        Database next = open( URL );
+        try ( LogCapture log = new LogCapture( "lutece.init" ); ChangelogLockService.RunLock lock = lockAfterDeath( next ) )
+        {
+            assertTrue( ChangelogLockService.isTakenOver( next ) );
+            update( next, dir, new RunGuard( ) );
+            ChangelogLockService.runCompleted( next );
+            assertTrue( log.text( ).contains( "ended before it was recorded" ), log.text( ) );
+        }
+        assertEquals( "MARK_RAN", value( "SELECT exectype FROM " + CHANGELOG + " WHERE id = 'data'" ) );
+        assertEquals( "EXECUTED", value( "SELECT exectype FROM " + CHANGELOG + " WHERE id = 'next'" ) );
+        assertEquals( "3", value( "SELECT COUNT(*) FROM lq_cut" ) );
+        assertNull( lockedBy( ), "given back" );
+        // the checksum recorded is the one of the changeset
+        update( next, dir, new RunGuard( ) );
+        assertEquals( "3", value( "SELECT COUNT(*) FROM lq_cut" ) );
+        next.close( );
+    }
+
+    @Test
+    public void changesetCutBeforeItsCommitIsUndoneAndRunsAgain( @TempDir Path dir ) throws Exception
+    {
+        cutRun( dir, false );
+        Database next = open( URL );
+        try ( ChangelogLockService.RunLock lock = lockAfterDeath( next ) )
+        {
+            assertEquals( "0", value( "SELECT COUNT(*) FROM lq_cut" ), "undone" );
+            update( next, dir, new RunGuard( ) );
+            ChangelogLockService.runCompleted( next );
+        }
+        assertEquals( "EXECUTED", value( "SELECT exectype FROM " + CHANGELOG + " WHERE id = 'data'" ) );
+        assertEquals( "3", value( "SELECT COUNT(*) FROM lq_cut" ) );
+        assertNull( lockedBy( ), "given back" );
+        next.close( );
+    }
+
+    @Test
+    public void changesetModifiedSinceTheCutIsNotTakenForTheOneApplied( @TempDir Path dir ) throws Exception
+    {
+        cutRun( dir, true );
+        Files.writeString( dir.resolve( "cut.sql" ), CUT.replace( "(2)", "(4)" ) );
+        Database next = open( URL );
+        try ( LogCapture log = new LogCapture( "lutece.init" ); ChangelogLockService.RunLock lock = lockAfterDeath( next ) )
+        {
+            assertThrows( Exception.class, ( ) -> update( next, dir, new RunGuard( ) ) );
+            assertTrue( log.text( ).contains( "fails after a run that ended in the middle of it" ), log.text( ) );
+        }
+        assertNull( value( "SELECT exectype FROM " + CHANGELOG + " WHERE id = 'data'" ) );
+        next.close( );
     }
 }
