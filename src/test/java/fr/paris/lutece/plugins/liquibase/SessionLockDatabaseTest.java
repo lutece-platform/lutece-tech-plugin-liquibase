@@ -12,10 +12,17 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import liquibase.changelog.ChangeSet;
@@ -31,6 +38,7 @@ import liquibase.lockservice.LockServiceFactory;
  * schema of the same server.
  */
 @EnabledIfSystemProperty( named = "lqlock.url", matches = ".+" )
+@Timeout( 120 )
 public class SessionLockDatabaseTest
 {
     private static final String URL = System.getProperty( "lqlock.url" );
@@ -114,31 +122,95 @@ public class SessionLockDatabaseTest
         }
     }
 
+    /** a run that waits in its own thread, beyond the wait of liquibase (0 min here) */
+    private static CompletableFuture<ChangelogLockService.RunLock> waitForLock( Database waiter )
+    {
+        System.setProperty( "liquibase.changelogLockPollRate", "1" );
+        return CompletableFuture.supplyAsync( ( ) -> {
+            try
+            {
+                return ChangelogLockService.lockForRun( waiter );
+            }
+            catch( LockException e )
+            {
+                throw new CompletionException( e );
+            }
+        } );
+    }
+
     @Test
-    public void aliveHolderKeepsItsLock( ) throws Exception
+    public void aliveHolderIsWaitedForBeyondTheWaitOfLiquibase( ) throws Exception
     {
         Database holder = open( URL );
         Database waiter = open( URL );
-        try ( ChangelogLockService.RunLock lock = ChangelogLockService.lockForRun( holder ); LogCapture log = new LogCapture( "lutece.init" ) )
+        try ( LogCapture log = new LogCapture( "lutece.init" ) )
         {
+            ChangelogLockService.RunLock lock = ChangelogLockService.lockForRun( holder );
             assertNotNull( LockMark.parse( lockedBy( ) ), lockedBy( ) );
             sql( "UPDATE " + TABLE + " SET lockgranted = '2020-01-01 00:00:00' WHERE id = 1" );
-            assertThrows( LockException.class, ( ) -> ChangelogLockService.lockForRun( waiter ) );
+            CompletableFuture<ChangelogLockService.RunLock> waiting = waitForLock( waiter );
+            assertThrows( TimeoutException.class, ( ) -> waiting.get( 5, TimeUnit.SECONDS ) );
             assertTrue( log.text( ).contains( "its database session is alive, the migration is in progress" ), log.text( ) );
-            // the wait gives up : the lock of a run that works must not be released by hand
-            assertTrue( log.text( ).contains( "Do not release the lock" ), log.text( ) );
-            assertFalse( log.text( ).contains( "UPDATE" ), log.text( ) );
+            assertFalse( log.text( ).contains( "UPDATE" ), "the lock of a run that works must not be released by hand : " + log.text( ) );
             ChangelogLockService.changesetStarts( holder, BLOG );
             assertEquals( SessionLock.hash( BLOG.toString( ) ), LockMark.parse( lockedBy( ) ).changeset( ) );
+            lock.close( );
+            // the connection of the holder may go back to the pool : it no longer has the session lock
+            waiting.get( 20, TimeUnit.SECONDS ).close( );
+            assertFalse( log.text( ).contains( "could not acquire" ), log.text( ) );
+            assertFalse( log.text( ).contains( "taken over" ), log.text( ) );
         }
         assertNull( lockedBy( ), "given back" );
-        // the connection goes back to the pool without the session lock
-        try ( ChangelogLockService.RunLock lock = ChangelogLockService.lockForRun( waiter ) )
-        {
-            assertNotNull( LockMark.parse( lockedBy( ) ) );
-        }
         holder.close( );
         waiter.close( );
+    }
+
+    @Test
+    public void holderThatDiesDuringTheWaitIsReplaced( ) throws Exception
+    {
+        Database killed = open( URL );
+        Database waiter = open( URL );
+        try ( LogCapture log = new LogCapture( "lutece.init" ) )
+        {
+            ChangelogLockService.lockForRun( killed );
+            CompletableFuture<ChangelogLockService.RunLock> waiting = waitForLock( waiter );
+            assertThrows( TimeoutException.class, ( ) -> waiting.get( 3, TimeUnit.SECONDS ) );
+            kill( killed );
+            waiting.get( 20, TimeUnit.SECONDS ).close( );
+            assertTrue( log.text( ).contains( "the changelog lock is taken over from" ), log.text( ) );
+        }
+        assertNull( lockedBy( ), "given back" );
+        waiter.close( );
+    }
+
+    @Test
+    public void waitEndsWhenTheDatabaseIsLostOrTheThreadInterrupted( ) throws Exception
+    {
+        Database holder = open( URL );
+        try ( LogCapture log = new LogCapture( "lutece.init" ); ChangelogLockService.RunLock lock = ChangelogLockService.lockForRun( holder ) )
+        {
+            Database lost = open( URL );
+            CompletableFuture<ChangelogLockService.RunLock> waiting = waitForLock( lost );
+            assertThrows( TimeoutException.class, ( ) -> waiting.get( 3, TimeUnit.SECONDS ) );
+            kill( lost );
+            assertThrows( ExecutionException.class, ( ) -> waiting.get( 20, TimeUnit.SECONDS ) );
+
+            Database waiter = open( URL );
+            AtomicReference<Throwable> failure = new AtomicReference<>( );
+            Thread thread = new Thread( ( ) -> failure.set( assertThrows( LockException.class, ( ) -> ChangelogLockService.lockForRun( waiter ) ) ) );
+            thread.start( );
+            thread.join( 3000 );
+            assertTrue( thread.isAlive( ), "the run waits" );
+            thread.interrupt( );
+            thread.join( 20000 );
+            assertFalse( thread.isAlive( ), "the wait ends" );
+            assertNotNull( failure.get( ) );
+            assertFalse( log.text( ).contains( "UPDATE" ), "the lock of a run that works must not be released by hand : " + log.text( ) );
+            // its open transaction would block the DROP TABLE of the next test
+            waiter.close( );
+            assertNotNull( LockMark.parse( lockedBy( ) ), "the holder keeps its lock" );
+        }
+        holder.close( );
     }
 
     @Test

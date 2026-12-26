@@ -148,6 +148,8 @@ public class ChangelogLockService extends StandardLockService
             }
             return true;
         }
+        // an attempt that fails says nothing of the holder
+        _bHolderAlive = false;
         // the server is stopping : neither start a run nor go on waiting for the lock
         ShutdownSignal.check( );
         if ( super.acquireLock( ) )
@@ -394,29 +396,59 @@ public class ChangelogLockService extends StandardLockService
     }
 
     /**
-     * Waits for the lock as liquibase does ; when the wait gives up while the lock is still held, logs who holds it and, unless its
-     * database session is alive, the statement that releases it, then fails as before
+     * Waits for the lock as liquibase does, and goes on after the wait of liquibase as long as the database session of the holder is alive :
+     * its migration is in progress. Otherwise, when the wait gives up while the lock is still held, logs who holds it and the statement that
+     * releases it, then fails as before
      */
     @Override
     public void waitForLock( ) throws LockException
     {
         try
         {
-            super.waitForLock( );
+            boolean bWait = true;
+            while ( bWait )
+            {
+                bWait = !waitOnce( );
+            }
         }
         catch( LockException e )
         {
-            LockHolder holder = readHolder( database );
+            // interrupted while the holder works : its lock must not be released
+            LockHolder holder = _bHolderAlive ? null : readHolder( database );
             if ( holder != null && holder.isLocked( ) )
             {
-                LOG_INIT.error( _bHolderAlive ? aliveFailureMessage( holder, getChangeLogLockWaitTime( ) )
-                        : failureMessage( holder, getChangeLogLockWaitTime( ), database.getShortName( ), lockTableName( database ) ) );
+                LOG_INIT.error( failureMessage( holder, getChangeLogLockWaitTime( ), database.getShortName( ), lockTableName( database ) ) );
             }
             throw e;
         }
         finally
         {
             _lWaitStart = 0;
+        }
+    }
+
+    /**
+     * Waits for the lock during the wait of liquibase
+     *
+     * @return true if the lock is taken, false if its holder was still alive at the last attempt
+     * @throws LockException
+     *             if the lock is not taken and nothing says that its holder is alive, or if the thread is interrupted
+     */
+    private boolean waitOnce( ) throws LockException
+    {
+        try
+        {
+            super.waitForLock( );
+            return true;
+        }
+        catch( LockException e )
+        {
+            // an interrupted thread no longer sleeps between two attempts
+            if ( !_bHolderAlive || Thread.currentThread( ).isInterrupted( ) )
+            {
+                throw e;
+            }
+            return false;
         }
     }
 
@@ -718,20 +750,6 @@ public class ChangelogLockService extends StandardLockService
                 + holder.describe( ) + ". A run killed in the middle (SIGKILL, startup probe) leaves it held and every start fails until it is released. "
                 + "Check first that no other instance is migrating this database (another replica, a rolling update), then release the lock with the "
                 + "statement below and start again (see the README):\n" + releaseStatement( strDbShortName, strLockTable ) + ";";
-    }
-
-    /**
-     * @param holder
-     *            the lock row
-     * @param lWaitMinutes
-     *            the wait that gave up
-     * @return the ERROR logged when the wait gives up while the holder works : no statement, releasing the lock would start a second migration
-     */
-    static String aliveFailureMessage( LockHolder holder, long lWaitMinutes )
-    {
-        return "LiquibaseRunner : the migration in progress did not end within " + lWaitMinutes + " min (" + PROPERTY_LOCK_WAIT
-                + "), the changelog lock is held by " + holder.describe( ) + " and its database session is alive. Do not release the lock: start this "
-                + "instance again once the migration has ended, or raise " + PROPERTY_LOCK_WAIT + " above the longest migration (see the README)";
     }
 
     /**
