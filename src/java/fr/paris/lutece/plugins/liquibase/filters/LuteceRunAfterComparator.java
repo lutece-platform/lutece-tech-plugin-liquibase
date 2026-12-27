@@ -9,6 +9,8 @@ import java.util.List;
 
 import fr.paris.lutece.plugins.liquibase.LiquibaseLog;
 import fr.paris.lutece.plugins.liquibase.PluginMeta;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import fr.paris.lutece.portal.service.util.AppLogService;
 import fr.paris.lutece.utils.sql.RunAfterOrdering;
 import fr.paris.lutece.utils.sql.SqlPathInfo;
@@ -42,6 +44,7 @@ import liquibase.resource.Resource;
  */
 public class LuteceRunAfterComparator implements Comparator<String>
 {
+    private static final Logger LOGGER = LogManager.getLogger( );
     private static final String WEB_INF_CLASSES = "WEB-INF/classes/";
     private static final String LOG_PREFIX = "LiquibaseRunner. ";
     private static final String CORE_PLUGIN_NAME = "core";
@@ -59,7 +62,7 @@ public class LuteceRunAfterComparator implements Comparator<String>
         @Override
         public void error(String message)
         {
-            AppLogService.error(LOG_PREFIX + message);
+            LOGGER.error(LOG_PREFIX + message);
         }
     };
 
@@ -122,7 +125,7 @@ public class LuteceRunAfterComparator implements Comparator<String>
             return RunAfterOrdering.build(scripts, target -> PluginMeta.getPluginVersion(target) != null, LISTENER);
         } catch (Exception e)
         {
-            AppLogService.error(LOG_PREFIX + "Could not scan SQL files for runAfter directives : falling back to alphabetical order", e);
+            LOGGER.error(LOG_PREFIX + "Could not scan SQL files for runAfter directives : falling back to alphabetical order", e);
             return RunAfterOrdering.build(Collections.emptyList(), target -> true, RunAfterOrdering.SILENT);
         }
     }

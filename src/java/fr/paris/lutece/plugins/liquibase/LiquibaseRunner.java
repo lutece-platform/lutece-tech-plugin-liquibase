@@ -17,7 +17,8 @@ import fr.paris.lutece.portal.service.database.AppConnectionService;
 import fr.paris.lutece.portal.service.init.IEarlyInitializationService;
 import fr.paris.lutece.portal.service.init.LuteceInitException;
 import fr.paris.lutece.plugins.liquibase.filters.PrerunScripts;
-import fr.paris.lutece.portal.service.util.AppLogService;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import fr.paris.lutece.portal.service.util.AppPathService;
 import fr.paris.lutece.portal.service.util.AppPropertiesService;
 import fr.paris.lutece.utils.sql.PluginVersion;
@@ -38,6 +39,7 @@ import liquibase.resource.ResourceAccessor;
  */
 public class LiquibaseRunner implements IEarlyInitializationService
 {
+    private static final Logger LOGGER = LogManager.getLogger( );
     private static final String AT_STARTUP = "liquibase.enabled.at.startup";
     private static final String DRY_RUN_OUTPUT_FILE = "liquibase.dryrun.output.file";
     private static final String DRY_RUN = "liquibase.dryrun";
@@ -74,16 +76,16 @@ public class LiquibaseRunner implements IEarlyInitializationService
             LiquibaseLog.MILESTONES.info("LiquibaseRunner not enabled at startup");
         }else if ( !readyToRun  && safeRunEnabled )
         {
-            AppLogService.error("LiquibaseRunner not ready to run stopping startup process");
-            AppLogService.error("LiquibaseRunner files not managed by liquibase are {}" ,liquibaseFileErrors );
+            LOGGER.error("LiquibaseRunner not ready to run stopping startup process");
+            LOGGER.error("LiquibaseRunner files not managed by liquibase are {}" ,liquibaseFileErrors );
             throw new RuntimeException("LiquibaseRunner not ready to run stopping startup process");
         }
         else
         {
             if(!readyToRun)
             {
-                AppLogService.error("LiquibaseRunner is not ready to run, but safe run is disabled, proceeding with liquibase execution");
-                AppLogService.error("LiquibaseRunner files not managed by liquibase are {}" ,liquibaseFileErrors );
+                LOGGER.error("LiquibaseRunner is not ready to run, but safe run is disabled, proceeding with liquibase execution");
+                LOGGER.error("LiquibaseRunner files not managed by liquibase are {}" ,liquibaseFileErrors );
             }
 
             final long startedAt = System.nanoTime();
@@ -145,7 +147,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
                     throw new RuntimeException("LiquibaseRunner stopped : the server is stopping");
                 }
                 String strReason = failureReason(e);
-                AppLogService.error("LiquibaseRunner failed : " + strReason, e);
+                LOGGER.error("LiquibaseRunner failed : " + strReason, e);
                 throw new RuntimeException("LiquibaseRunner failed stopping startup process : " + strReason);
             }
             LiquibaseLog.MILESTONES.info("LiquibaseRunner ended in {} ms : {}", (System.nanoTime() - startedAt) / 1_000_000, LiquibaseRunnerContext.summary());
@@ -281,7 +283,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
             if (!allWentWell)
                 throw dbe;
             // everything is committed and the lock is given back
-            AppLogService.getLogger().warn("LiquibaseRunner : closing the connection failed after a successful run, ignored", dbe);
+            LOGGER.warn("LiquibaseRunner : closing the connection failed after a successful run, ignored", dbe);
         }
     }
 
@@ -491,7 +493,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
         }
         catch (SQLException e)
         {
-            AppLogService.error("LiquibaseRunner could not read the URL of the connection", e);
+            LOGGER.error("LiquibaseRunner could not read the URL of the connection", e);
             return false;
         }
     }
@@ -522,7 +524,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
         }
         catch (SQLException e)
         {
-            AppLogService.error("LiquibaseRunner could not set " + strName + " on the PostgreSQL session", e);
+            LOGGER.error("LiquibaseRunner could not set " + strName + " on the PostgreSQL session", e);
             return null;
         }
     }
@@ -550,7 +552,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
         }
         catch (SQLException e)
         {
-            AppLogService.error("LiquibaseRunner could not read the SQL mode of the session", e);
+            LOGGER.error("LiquibaseRunner could not read the SQL mode of the session", e);
             return null;
         }
     }
@@ -576,7 +578,7 @@ public class LiquibaseRunner implements IEarlyInitializationService
         }
         catch (SQLException e)
         {
-            AppLogService.error("LiquibaseRunner could not restore the SQL mode of the session", e);
+            LOGGER.error("LiquibaseRunner could not restore the SQL mode of the session", e);
         }
     }
 

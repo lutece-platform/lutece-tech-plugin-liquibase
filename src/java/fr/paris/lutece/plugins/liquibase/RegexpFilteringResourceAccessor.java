@@ -17,7 +17,8 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import fr.paris.lutece.portal.service.util.AppLogService;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import fr.paris.lutece.utils.sql.SqlRegexpHelper;
 import liquibase.resource.OpenOptions;
 import liquibase.resource.Resource;
@@ -31,6 +32,7 @@ import liquibase.resource.ResourceAccessor;
  */
 public class RegexpFilteringResourceAccessor implements ResourceAccessor
 {
+    private static final Logger LOGGER = LogManager.getLogger( );
     private static final String FAIL_ON_ERROR_ATTR = "failOnError:";
     private static final String SQL_EXTENSION = ".sql";
     private static final String COMMENT = "--";
@@ -170,7 +172,7 @@ public class RegexpFilteringResourceAccessor implements ResourceAccessor
         }
         else
         {
-            AppLogService.getLogger().warn("LiquibaseRunner : changeset without any statement left out of {} : {}", path, changeset.get(0).trim());
+            LOGGER.warn("LiquibaseRunner : changeset without any statement left out of {} : {}", path, changeset.get(0).trim());
         }
         changeset.clear();
     }

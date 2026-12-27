@@ -46,7 +46,7 @@ By default the plugin does nothing. All configurations are defined in the `liqui
 |  `liquibase.analytics.enabled` | Enable sending analytics to Liquibase| false|
 |  `liquibase.sql.logLevel` | Set log level for SQL output (OFF, SEVERE, WARNING, INFO, CONFIG, FINE, FINER, FINEST, ALL, DEBUG)| DEBUG|
 
-The runner writes its milestones at the INFO level on the `lutece.init` logger: the database at the start, then one line at the end with the duration, the number of changesets executed or recorded without being executed, and the number of files included. The decision taken on each SQL file is at the DEBUG level on the `lutece.init.liquibase` logger: on Open Liberty, `lutece.init.liquibase=fine` in the trace specification gives it back. The URL of the database is not written.
+The runner writes its milestones at the INFO level on the `lutece.init` logger: the database at the start, then one line at the end with the duration, the number of changesets executed or recorded without being executed, and the number of files included. The decision taken on each SQL file is at the DEBUG level on the `lutece.init.liquibase` logger: on Open Liberty, `lutece.init.liquibase=fine` in the trace specification gives it back. The URL of the database is not written. The other messages of the plugin, mostly errors, are on the logger of each class, below `fr.paris.lutece.plugins.liquibase` (they were on `lutece.application`): this is why the plugin needs lutece-core 8.1.0, whose `log4j2.xml` declares `fr.paris.lutece`.
 
 ## Migration Mode
 

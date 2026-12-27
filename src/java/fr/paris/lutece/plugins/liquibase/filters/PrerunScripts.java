@@ -5,7 +5,8 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import fr.paris.lutece.portal.service.util.AppLogService;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import fr.paris.lutece.utils.sql.RunAfterOrdering;
 import liquibase.resource.ClassLoaderResourceAccessor;
 import liquibase.resource.Resource;
@@ -43,6 +44,7 @@ import liquibase.resource.Resource;
  */
 public final class PrerunScripts
 {
+    private static final Logger LOGGER = LogManager.getLogger( );
     private static final String WEB_INF_CLASSES = "WEB-INF/classes/";
     /** the expected shape : component directory, plugin/ subdirectory, file named after the component */
     private static final Pattern PRERUN_PATTERN = Pattern
@@ -101,7 +103,7 @@ public final class PrerunScripts
                 }
             } catch (Exception e)
             {
-                AppLogService.error("LiquibaseRunner. Could not scan SQL paths for prerun_db files : preliminary update skipped", e);
+                LOGGER.error("LiquibaseRunner. Could not scan SQL paths for prerun_db files : preliminary update skipped", e);
             }
         }
         return anyPresent.booleanValue();

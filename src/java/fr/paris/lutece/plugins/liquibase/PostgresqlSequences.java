@@ -9,7 +9,8 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 
-import fr.paris.lutece.portal.service.util.AppLogService;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /**
  * Moves forward, on PostgreSQL, the sequences of the columns whose rows were inserted with explicit ids (LUT-36235).
@@ -27,6 +28,7 @@ import fr.paris.lutece.portal.service.util.AppLogService;
  */
 final class PostgresqlSequences
 {
+    private static final Logger LOGGER = LogManager.getLogger( );
     /**
      * The sequences owned by a column of a table of the current schema : SERIAL / BIGSERIAL (pg_depend type 'a', auto) and IDENTITY
      * (type 'i', internal). The names come quoted by PostgreSQL itself (format %I), ready to be put in a statement.
@@ -80,7 +82,7 @@ final class PostgresqlSequences
         }
         catch (SQLException e)
         {
-            AppLogService.error("LiquibaseRunner could not count the changesets executed", e);
+            LOGGER.error("LiquibaseRunner could not count the changesets executed", e);
             return -1;
         }
     }
@@ -114,7 +116,7 @@ final class PostgresqlSequences
         }
         catch (SQLException e)
         {
-            AppLogService.error("LiquibaseRunner could not move the PostgreSQL sequences to the greatest id of their column : the first "
+            LOGGER.error("LiquibaseRunner could not move the PostgreSQL sequences to the greatest id of their column : the first "
                     + "creation in a table filled by a script with explicit ids may fail with a duplicate key", e);
             return List.of();
         }

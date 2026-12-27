@@ -22,7 +22,8 @@ import java.util.stream.Stream;
 import org.apache.commons.lang3.StringUtils;
 
 import fr.paris.lutece.portal.service.datastore.DatastoreService;
-import fr.paris.lutece.portal.service.util.AppLogService;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import fr.paris.lutece.portal.service.util.AppPropertiesService;
 import fr.paris.lutece.utils.sql.PluginVersion;
 import fr.paris.lutece.utils.sql.SqlPathInfo;
@@ -36,6 +37,7 @@ import liquibase.changelog.ChangeSet;
  */
 public class LiquibaseRunnerContext
 {
+    private static final Logger LOGGER = LogManager.getLogger( );
      /** Last run script type (create/init) */
     public static final String LAST_RUN_SCRIPT_TYPE_CREATE="create/init";
     /** Last run script type (update) */
@@ -187,7 +189,7 @@ public class LiquibaseRunnerContext
         }
         catch (SQLException e)
         {
-            AppLogService.error("LiquibaseRunner could not read the URL of the connection", e);
+            LOGGER.error("LiquibaseRunner could not read the URL of the connection", e);
             return false;
         }
     }
@@ -219,14 +221,14 @@ public class LiquibaseRunnerContext
         String shown = shownTables(tables);
         if (!takeover)
         {
-            AppLogService.getLogger().warn("LiquibaseRunner : the database holds {} MyISAM table(s) ({}) : an upgrade script that adds a foreign key "
+            LOGGER.warn("LiquibaseRunner : the database holds {} MyISAM table(s) ({}) : an upgrade script that adds a foreign key "
                     + "or a long unique key to one of them will fail. Convert them to InnoDB at the next maintenance (database backed up, application "
                     + "stopped) : the statements are listed by {}", tables.size(), shown, SQL_MYISAM_CONVERSION);
             return;
         }
         if (accept)
         {
-            AppLogService.getLogger().warn("LiquibaseRunner : {}=true : the takeover goes on with {} MyISAM table(s) ({}). This does not make the "
+            LOGGER.warn("LiquibaseRunner : {}=true : the takeover goes on with {} MyISAM table(s) ({}). This does not make the "
                     + "takeover possible, it only moves the failure : an upgrade script that adds a foreign key or a long unique key to one of them "
                     + "will fail. Convert them to InnoDB (step 0 of the takeover in the README of plugin-liquibase), the statements are listed by {}",
                     LIQUIBASE_ACCEPT_MYISAM_TABLES, tables.size(), shown, SQL_MYISAM_CONVERSION);
@@ -251,7 +253,7 @@ public class LiquibaseRunnerContext
         }
         catch (SQLException e)
         {
-            AppLogService.error("LiquibaseRunner could not list the MyISAM tables", e);
+            LOGGER.error("LiquibaseRunner could not list the MyISAM tables", e);
             return null;
         }
         return tables;
@@ -346,14 +348,14 @@ public class LiquibaseRunnerContext
         {
             if (result.next() && MYISAM.equalsIgnoreCase(result.getString(1)))
             {
-                AppLogService.getLogger().warn("LiquibaseRunner : the default storage engine of the server is MyISAM (@@default_storage_engine) : "
+                LOGGER.warn("LiquibaseRunner : the default storage engine of the server is MyISAM (@@default_storage_engine) : "
                         + "every table of this installation will be created with it, and the upgrade scripts that add a foreign key or a long "
                         + "unique key will fail. Set default_storage_engine=InnoDB on the server (or the session init of the pool) before the first start");
             }
         }
         catch (SQLException e)
         {
-            AppLogService.error("LiquibaseRunner could not read the default storage engine", e);
+            LOGGER.error("LiquibaseRunner could not read the default storage engine", e);
         }
     }
 
@@ -473,7 +475,7 @@ public class LiquibaseRunnerContext
      */
     public static void reportUnresolvedComponent(String path, String componentName)
     {
-        AppLogService.error("LiquibaseRunner. SQL file {} resolves to component '{}' which is not declared by any plugin descriptor : file NOT included", path,
+        LOGGER.error("LiquibaseRunner. SQL file {} resolves to component '{}' which is not declared by any plugin descriptor : file NOT included", path,
                 componentName);
         if (bSafeRun)
         {
@@ -491,7 +493,7 @@ public class LiquibaseRunnerContext
      */
     public static void reportInvalidPrerun(String path)
     {
-        AppLogService.error("LiquibaseRunner. SQL file {} claims to be a pre-execution script but does not match "
+        LOGGER.error("LiquibaseRunner. SQL file {} claims to be a pre-execution script but does not match "
                 + "sql/plugins/<plugin>[/modules/<module>]/plugin/prerun_db_<component>.sql for a declared component : file NOT included", path);
         if (bSafeRun)
         {
@@ -599,7 +601,7 @@ public class LiquibaseRunnerContext
         }
         catch (SQLException e)
         {
-            AppLogService.error("LiquibaseRunner could not read DATABASECHANGELOG", e);
+            LOGGER.error("LiquibaseRunner could not read DATABASECHANGELOG", e);
             return false;
         }
     }
@@ -650,7 +652,7 @@ public class LiquibaseRunnerContext
                 // reported once per component
                 return;
             }
-            AppLogService.getLogger().warn(blockedSyncMessage(stored, info.isTheme() ? "theme " + info.getTheme() : info.getFullPluginName(),
+            LOGGER.warn(blockedSyncMessage(stored, info.isTheme() ? "theme " + info.getTheme() : info.getFullPluginName(),
                     migrationModeVersionKey(info), stored.equals(migrationModeVersionsOfThisStart.get(migrationModeVersionKey(info)))));
             return;
         }
@@ -898,7 +900,7 @@ public class LiquibaseRunnerContext
      */
     static void reportRefused()
     {
-        refusedByComponent.forEach((component, files) -> AppLogService.getLogger().warn(
+        refusedByComponent.forEach((component, files) -> LOGGER.warn(
                 "LiquibaseRunner : {} update file(s) of {} target its installed version, which was installed before plugin-liquibase recorded the "
                         + "upgrades its create scripts hold (no upgradesSynced key) : NOT included. If they hold changes the schema lacks, see the "
                         + "procedure for existing databases in the README of plugin-liquibase. Files : {}",
@@ -929,7 +931,7 @@ public class LiquibaseRunnerContext
      */
     static void reportAboveDeclared()
     {
-        aboveDeclared.forEach((path, p) -> AppLogService.getLogger().warn(
+        aboveDeclared.forEach((path, p) -> LOGGER.warn(
                 "LiquibaseRunner : upgrade script {} targets {}, above the declared version of {} ({}) : it will be included at every start "
                         + "until the installed version reaches {}. Name an upgrade script after the release that ships it.",
                 path, p[1], p[0], p[2], p[1]));

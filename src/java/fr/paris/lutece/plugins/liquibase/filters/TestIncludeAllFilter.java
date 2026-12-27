@@ -5,7 +5,8 @@ import java.sql.SQLException;
 import fr.paris.lutece.plugins.liquibase.LiquibaseLog;
 import fr.paris.lutece.plugins.liquibase.LiquibaseRunnerContext;
 import fr.paris.lutece.plugins.liquibase.PluginMeta;
-import fr.paris.lutece.portal.service.util.AppLogService;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import fr.paris.lutece.utils.sql.PluginVersion;
 import fr.paris.lutece.utils.sql.SqlPathInfo;
 import liquibase.changelog.IncludeAllFilter;
@@ -17,6 +18,7 @@ import liquibase.changelog.IncludeAllFilter;
  */
 public class TestIncludeAllFilter implements IncludeAllFilter
 {
+    private static final Logger LOGGER = LogManager.getLogger( );
     @Override
     public boolean include(String changeLogPath)
     {
@@ -41,7 +43,7 @@ public class TestIncludeAllFilter implements IncludeAllFilter
             // consistency with reportUnresolvedComponent / reportInvalidPrerun, but without aborting
             // startup : the packaging already excludes such files, so reaching this point means the
             // war was assembled by other means and the file simply cannot be run.
-            AppLogService.error("LiquibaseRunner. SQL file {} matches no Lutece SQL naming convention : file NOT included",
+            LOGGER.error("LiquibaseRunner. SQL file {} matches no Lutece SQL naming convention : file NOT included",
                     changeLogPath);
             include = false;
         } else
@@ -152,7 +154,7 @@ public class TestIncludeAllFilter implements IncludeAllFilter
 
                 } catch (SQLException e)
                 {
-                    AppLogService.error("version retrieve failed for plugin " + pluginName, e);
+                    LOGGER.error("version retrieve failed for plugin " + pluginName, e);
                 }
             }
             // in all cases (except unresolved components, excluded above), store the current version in the datastore

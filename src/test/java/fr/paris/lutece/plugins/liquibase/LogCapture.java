@@ -10,10 +10,9 @@ import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.Configurator;
 import org.apache.logging.log4j.core.config.Property;
 
-import fr.paris.lutece.portal.service.util.AppLogService;
 
 /**
- * Captures the messages of the application logger (AppLogService), or of a named logger, while it is open : WARN and ERROR unless a level is given.
+ * Captures the messages of the classes of the plugin, or of a named logger, while it is open : WARN and ERROR unless a level is given.
  */
 public final class LogCapture extends AbstractAppender implements AutoCloseable
 {
@@ -27,7 +26,7 @@ public final class LogCapture extends AbstractAppender implements AutoCloseable
      */
     public LogCapture( )
     {
-        this( (Logger) AppLogService.getLogger( ), Level.WARN );
+        this( LogCapture.class.getPackageName( ), Level.WARN );
     }
 
     /**
