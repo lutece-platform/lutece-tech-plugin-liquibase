@@ -131,6 +131,22 @@ Liquibase executes a changeset, commits it, then records it in `DATABASECHANGELO
 | Network silent, or node lost | The database keeps the session until its own timeout: the others wait. The WARN gives the statement that ends the session. | End the session if the instance is known to be dead |
 | Lock left by a former version of the plugin or by another tool, database server changed, pooler in transaction mode, HSQLDB, session lock disabled | Nothing says whether the holder is alive: the start waits, then fails, with the release statement in the ERROR. | Check that no instance migrates, then release the lock |
 
+### Database failover during the installation
+
+The primary server of the database is lost while the core tables are being created, and another server takes over. What is seen:
+
+1. The changeset in progress fails (`Socket error`, `MigrationFailedException`), the site answers 503 and the lock row stays locked, `lockedby` naming the former server.
+2. A WARN may say `the changelog lock could not be given back at the end of the run, its database session has ended : the next run takes it over`. This holds when the next start uses the same database server; after a failover it does not, the lock has to be released by hand.
+
+What to do:
+
+1. Check that the new primary accepts writes, and that no instance is still migrating.
+2. Release the lock with the statement of "Manual release" above, on the new primary.
+3. Start the site again (on Kubernetes, delete the pod). Do not empty the schema: when no table holds any row, the installation starts again from the beginning; otherwise see the next table.
+4. Check that the lock is free and that the site answers.
+
+Tested on Kubernetes with a replicated MariaDB, primary cut when 3 tables existed: after the release, the installation completed (352 tables, 894 changesets) without emptying the schema. It took 771 seconds on a test machine, and the startup probe, set to 600 seconds, restarted the container once: the probe must allow more than the longest installation.
+
 ### What becomes of the changeset in progress
 
 | Where the run ended | PostgreSQL | MySQL / MariaDB | By hand |

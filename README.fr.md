@@ -131,6 +131,22 @@ Liquibase exécute un changeset, le valide, puis l'enregistre dans `DATABASECHAN
 | Réseau muet, ou nœud perdu | La base garde la session jusqu'à son propre délai : les autres attendent. Le WARN donne l'instruction qui termine la session. | Terminer la session si l'instance est morte à coup sûr |
 | Verrou laissé par une version antérieure du plugin ou par un autre outil, serveur de base changé, gestionnaire de connexions en mode transaction, HSQLDB, verrou de session désactivé | Rien ne dit si le détenteur est vivant : le démarrage attend, puis échoue, avec l'instruction de libération dans l'ERROR. | Vérifier qu'aucune instance ne migre, puis libérer le verrou |
 
+### Bascule de la base pendant l'installation
+
+Le serveur primaire de la base est perdu pendant la création des tables du core, et un autre serveur prend le relais. Ce qu'on observe :
+
+1. Le changeset en cours échoue (`Socket error`, `MigrationFailedException`), le site répond 503 et la ligne de verrou reste prise, `lockedby` nommant l'ancien serveur.
+2. Un WARN peut dire `the changelog lock could not be given back at the end of the run, its database session has ended : the next run takes it over`. C'est vrai quand le démarrage suivant utilise le même serveur de base ; après une bascule, non : le verrou est à libérer à la main.
+
+Ce qu'il faut faire :
+
+1. Vérifier que le nouveau primaire accepte les écritures, et qu'aucune instance ne migre encore.
+2. Libérer le verrou avec l'instruction de « Libération manuelle » ci-dessus, sur le nouveau primaire.
+3. Redémarrer le site (sous Kubernetes, supprimer le pod). Ne pas vider le schéma : quand aucune table ne contient de ligne, l'installation recommence depuis le début ; sinon, voir le tableau suivant.
+4. Vérifier que le verrou est libre et que le site répond.
+
+Essayé sous Kubernetes avec une MariaDB répliquée, primaire coupé quand 3 tables existaient : après la libération, l'installation s'est terminée (352 tables, 894 changesets) sans vider le schéma. Elle a duré 771 secondes sur une machine de test, et la sonde de démarrage, réglée à 600 secondes, a redémarré le conteneur une fois : la sonde doit laisser plus que la plus longue installation.
+
 ### Ce que devient le changeset en cours
 
 | Où le run s'est arrêté | PostgreSQL | MySQL / MariaDB | À la main |
