@@ -213,7 +213,7 @@ public class ChangelogLockService extends StandardLockService
                 }
                 else
                 {
-                    LOG_INIT.warn( bFirst ? waitMessage( holder ) + releaseHint( database ) : waitMessage( holder ) );
+                    LOG_INIT.warn( bFirst ? waitMessage( holder ) + otherServerHint( holder ) + releaseHint( database ) : waitMessage( holder ) );
                 }
             }
         }
@@ -557,7 +557,8 @@ public class ChangelogLockService extends StandardLockService
             LockHolder holder = _bHolderAlive ? null : readHolder( database );
             if ( holder != null && holder.isLocked( ) )
             {
-                LOG_INIT.error( failureMessage( holder, getChangeLogLockWaitTime( ), database.getShortName( ), lockTableName( database ) ) );
+                LOG_INIT.error( failureMessage( holder, otherServerHint( holder ), getChangeLogLockWaitTime( ), database.getShortName( ),
+                        lockTableName( database ) ) );
             }
             throw e;
         }
@@ -850,7 +851,7 @@ public class ChangelogLockService extends StandardLockService
     static String waitMessage( LockHolder holder )
     {
         return "LiquibaseRunner : waiting for the changelog lock held by " + holder.describe( )
-                + "; a run killed in the middle leaves it held, see the README";
+                + "; a run killed in the middle leaves it held, see the README.";
     }
 
     /**
@@ -867,6 +868,34 @@ public class ChangelogLockService extends StandardLockService
                 + strKill + ";";
     }
 
+    /** @return what {@link #otherServerHint(LockMark, String)} says of the holder for the connection of this start */
+    private String otherServerHint( LockHolder holder )
+    {
+        SessionLock lock = sessionLock( );
+        return lock == null ? "" : otherServerHint( LockMark.parse( holder.getLockedBy( ) ), lock.getServer( ) );
+    }
+
+    /**
+     * The row is replicated, the session lock is not : after a failover the row names a server this start cannot ask. It is not taken over,
+     * a server that accepts writes does not prove that the holder is dead (the other nodes of a Galera cluster accept them too).
+     *
+     * @param mark
+     *            the mark of the holder, null when it has none
+     * @param strServer
+     *            the database server of this start
+     * @return a sentence to add to a message, after a space ; empty when the holder has no mark or is on the same server
+     */
+    static String otherServerHint( LockMark mark, String strServer )
+    {
+        if ( mark == null || mark.server( ).equals( strServer ) )
+        {
+            return "";
+        }
+        return " It was taken on the database server " + mark.server( ) + " (session " + mark.session( ) + ") and this start is on " + strServer
+                + ": a failover of the database or a new database node during the migration leaves it held, and it is not taken over by itself. "
+                + "If several nodes accept writes (Galera), check on " + mark.server( ) + " that this session has ended.";
+    }
+
     /**
      * @param database
      *            the database
@@ -874,13 +903,15 @@ public class ChangelogLockService extends StandardLockService
      */
     static String releaseHint( Database database )
     {
-        return ". If no instance is migrating this database (check the other replicas and a rolling update), release the lock with:\n"
+        return " If no instance is migrating this database (check the other replicas and a rolling update), release the lock with:\n"
                 + releaseStatement( database.getShortName( ), lockTableName( database ) ) + ";";
     }
 
     /**
      * @param holder
      *            the lock row
+     * @param strOtherServer
+     *            what {@link #otherServerHint(LockMark, String)} says of the holder, empty when it is on the server of this start
      * @param lWaitMinutes
      *            the wait that gave up
      * @param strDbShortName
@@ -890,11 +921,11 @@ public class ChangelogLockService extends StandardLockService
      * @return the ERROR logged when the wait gives up : the release statement is alone on the last line, ended by a semicolon, to be
      *         copied as it is
      */
-    static String failureMessage( LockHolder holder, long lWaitMinutes, String strDbShortName, String strLockTable )
+    static String failureMessage( LockHolder holder, String strOtherServer, long lWaitMinutes, String strDbShortName, String strLockTable )
     {
         return "LiquibaseRunner : could not acquire the changelog lock within " + lWaitMinutes + " min (" + PROPERTY_LOCK_WAIT + "), it is held by "
-                + holder.describe( ) + ". A run killed in the middle (SIGKILL, startup probe) leaves it held and every start fails until it is released. "
-                + "Check first that no other instance is migrating this database (another replica, a rolling update), then release the lock with the "
+                + holder.describe( ) + ". A run killed in the middle (SIGKILL, startup probe) leaves it held and every start fails until it is released." + strOtherServer
+                + " Check first that no other instance is migrating this database (another replica, a rolling update), then release the lock with the "
                 + "statement below and start again (see the README):\n" + releaseStatement( strDbShortName, strLockTable ) + ";";
     }
 

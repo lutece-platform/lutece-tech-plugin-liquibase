@@ -142,13 +142,30 @@ public class ChangelogLockServiceTest
     {
         ChangelogLockService.LockHolder holder = new ChangelogLockService.LockHolder( true, HOLDER, java.sql.Timestamp.valueOf( "2026-12-19 02:00:00" ),
                 java.sql.Timestamp.valueOf( "2026-12-19 04:00:00" ) );
-        String [ ] lines = ChangelogLockService.failureMessage( holder, 5, "postgresql", "public.databasechangeloglock" ).split( "\n", -1 );
+        String [ ] lines = ChangelogLockService.failureMessage( holder, "", 5, "postgresql", "public.databasechangeloglock" ).split( "\n", -1 );
         assertEquals( 2, lines.length );
         assertTrue( lines [0].contains( "held by " + HOLDER + " since 2026-12-19 02:00:00 (2 h 0 min)" ), lines [0] );
         assertTrue( lines [0].endsWith( "then release the lock with the statement below and start again (see the README):" ), lines [0] );
         assertEquals( "UPDATE public.databasechangeloglock SET locked = false, lockgranted = NULL, lockedby = NULL WHERE id = 1;", lines [1] );
-        lines = ChangelogLockService.failureMessage( holder, 5, "mariadb", "lutece.DATABASECHANGELOGLOCK" ).split( "\n", -1 );
+        lines = ChangelogLockService.failureMessage( holder, "", 5, "mariadb", "lutece.DATABASECHANGELOGLOCK" ).split( "\n", -1 );
         assertEquals( "UPDATE lutece.DATABASECHANGELOGLOCK SET locked = 0, lockgranted = NULL, lockedby = NULL WHERE id = 1;", lines [1] );
+    }
+
+    /** After a failover the row names a server that is not the one of this start : the messages say so, and the statement stays alone */
+    @Test
+    public void messagesNameTheOtherDatabaseServer( )
+    {
+        String strLockedBy = "lutece-0 (10.1.2.3) [db=db-0:3306;session=73;changeset=0d619f5f2023c189]";
+        LockMark mark = LockMark.parse( strLockedBy );
+        assertEquals( "", ChangelogLockService.otherServerHint( mark, "db-0:3306" ) );
+        assertEquals( "", ChangelogLockService.otherServerHint( null, "db-1:3306" ) );
+        String strHint = ChangelogLockService.otherServerHint( mark, "db-1:3306" );
+        assertTrue( strHint.startsWith( " It was taken on the database server db-0:3306 (session 73) and this start is on db-1:3306: " ), strHint );
+        ChangelogLockService.LockHolder holder = new ChangelogLockService.LockHolder( true, strLockedBy, null, null );
+        String [ ] lines = ChangelogLockService.failureMessage( holder, strHint, 5, "mariadb", "DATABASECHANGELOGLOCK" ).split( "\n", -1 );
+        assertEquals( 2, lines.length );
+        assertTrue( lines [0].contains( "until it is released." + strHint + " Check first that no other instance" ), lines [0] );
+        assertEquals( "UPDATE DATABASECHANGELOGLOCK SET locked = 0, lockgranted = NULL, lockedby = NULL WHERE id = 1;", lines [1] );
     }
 
     @Test
