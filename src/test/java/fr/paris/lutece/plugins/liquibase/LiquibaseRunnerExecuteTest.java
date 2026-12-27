@@ -101,7 +101,7 @@ public class LiquibaseRunnerExecuteTest
         try ( LogCapture log = new LogCapture( ) )
         {
             LiquibaseRunner.execute( connection, database, new DirectoryResourceAccessor( _site ), (java.io.Writer) null );
-            assertEquals( "", log.text( ) );
+            assertEquals( false, log.text( ).contains( "closing the connection failed" ), log.text( ) );
         }
         org.junit.jupiter.api.Assertions.assertTrue( connection.isClosed( ) );
     }

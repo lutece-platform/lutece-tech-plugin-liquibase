@@ -17,6 +17,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.apache.commons.lang3.StringUtils;
 
@@ -151,6 +152,13 @@ public class LiquibaseRunnerContext
         liquibaseNeverRan = readNeverRan(connection);
         emptyDb = readEmptyDb(connection);
         coreCreatedByLiquibase = !liquibaseNeverRan && coreCreateRecorded();
+        if (!emptyDb && !liquibaseNeverRan && !coreCreatedByLiquibase && !bEnableMigrationMode && holdsNoRow(connection))
+        {
+            // the create script of the core drops each table before it creates it, and none holds anything
+            LiquibaseLog.MILESTONES.warn("LiquibaseRunner : a former run stopped while it created the tables of the core, no table holds any row : "
+                    + "the installation starts again from the beginning");
+            emptyDb = true;
+        }
         LiquibaseLog.DETAILS.info("LiquibaseRunnerContext liquibaseNeverRan : {} , emptyDb : {} , coreCreatedByLiquibase : {}", liquibaseNeverRan, emptyDb,
                 coreCreatedByLiquibase);
         if (isMysqlOrMariadb(connection))
@@ -1205,6 +1213,55 @@ public class LiquibaseRunnerContext
             }
             return false;
         }
+    }
+
+    /**
+     * Tells whether no table of the schema holds a row, the liquibase tables aside. MySQL and MariaDB commit each CREATE TABLE : a first
+     * installation stopped in the middle of the create script of the core leaves empty tables and no trace in DATABASECHANGELOG, as a v7
+     * database does whose first v8 run stopped early. Only the rows tell them apart : the create script inserts none, a v7 database always
+     * holds some, and running that script again would drop its tables. Any doubt answers false.
+     *
+     * @param connection the connection
+     * @return true if every table is empty
+     * @throws SQLException if the metadata cannot be read
+     */
+    private static boolean holdsNoRow(Connection connection) throws SQLException
+    {
+        DatabaseMetaData metaData = connection.getMetaData();
+        String quote = StringUtils.trimToEmpty(metaData.getIdentifierQuoteString());
+        List<String> names = new ArrayList<>();
+        try (ResultSet tables = metaData.getTables(connection.getCatalog(), connection.getSchema(), ANY_TABLE, TABLE_TYPES))
+        {
+            while (tables.next())
+            {
+                names.add(tables.getString("TABLE_NAME"));
+            }
+        }
+        names.removeIf(name -> Stream.of(changelogTableName(), changelogLockTableName(), StartedChangesets.TABLE).anyMatch(name::equalsIgnoreCase));
+        for (String name : names)
+        {
+            try (Statement statement = connection.createStatement())
+            {
+                statement.setMaxRows(1);
+                try (ResultSet row = statement.executeQuery("SELECT 1 FROM " + quote + name + quote))
+                {
+                    if (row.next())
+                    {
+                        return false;
+                    }
+                }
+            }
+            catch (SQLException e)
+            {
+                LiquibaseLog.DETAILS.debug("LiquibaseRunner : the table {} cannot be read : {}", name, e.getMessage());
+                if (!connection.getAutoCommit())
+                {
+                    connection.rollback();
+                }
+                return false;
+            }
+        }
+        return true;
     }
 
     /** @return the name of the liquibase changelog table (liquibase.databaseChangeLogTableName, DATABASECHANGELOG by default) */
