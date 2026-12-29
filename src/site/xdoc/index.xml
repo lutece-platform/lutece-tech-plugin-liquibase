@@ -102,6 +102,8 @@ SELECT locked, lockgranted, lockedby FROM databasechangeloglock; -- DATABASECHAN
 					<tr><td>Server stopped normally (SIGTERM, pod deleted)</td><td>The run ends after the changeset in progress and gives the lock back.</td><td>Nothing</td></tr>
 					<tr><td>Pod deleted by force, but its server still runs</td><td>Its database session is alive: the others wait.</td><td>Do not release the lock: check the sessions of the database first</td></tr>
 					<tr><td>Server killed (SIGKILL, out of memory), connection cut</td><td>The database ends the session; the next start takes the lock over (WARN) and goes on, see the next table.</td><td>Nothing for the lock</td></tr>
+					<tr><td>Database restarted, and it gives the number of the dead session to the next start</td><td>The start sees that its own session does not hold the lock and takes it over.</td><td>Nothing for the lock</td></tr>
+					<tr><td>Another instance is taking the lock over</td><td>The others wait. The WARN gives no statement: the row still names the dead session.</td><td>Nothing</td></tr>
 					<tr><td>Network silent, or node lost</td><td>The database keeps the session until its own timeout: the others wait. The WARN gives the statement that ends the session.</td><td>End the session if the instance is known to be dead</td></tr>
 					<tr><td>Lock left by a former version of the plugin or by another tool, database server changed, pooler in transaction mode, HSQLDB, session lock disabled</td><td>Nothing says whether the holder is alive: the start waits, then fails, with the release statement in the ERROR.</td><td>Check that no instance migrates, then release the lock</td></tr>
 				</table>

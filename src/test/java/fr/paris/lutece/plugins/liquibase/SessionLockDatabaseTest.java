@@ -198,6 +198,77 @@ public class SessionLockDatabaseTest
         waiter.close( );
     }
 
+    /** the numbers of the sessions start again after a restart of the server : the new run may have the number of the dead one */
+    @Test
+    public void deadHolderWithTheNumberOfThisSessionIsReplaced( ) throws Exception
+    {
+        Database killed = open( URL );
+        Database waiter = open( URL );
+        try ( LogCapture log = new LogCapture( "lutece.init" ) )
+        {
+            ChangelogLockService.lockForRun( killed );
+            LockMark mark = LockMark.parse( lockedBy( ) );
+            kill( killed );
+            long lSession = SessionLock.of( waiter ).getSession( );
+            sql( "UPDATE " + TABLE + " SET lockedby = REPLACE( lockedby, ';session=" + mark.session( ) + "', ';session=" + lSession + "' ) WHERE id = 1" );
+            assertEquals( lSession, LockMark.parse( lockedBy( ) ).session( ) );
+            lockAfterDeath( waiter ).close( );
+            assertTrue( log.text( ).contains( "the changelog lock is taken over from" ), log.text( ) );
+        }
+        assertNull( lockedBy( ), "given back" );
+        waiter.close( );
+    }
+
+    /** the same number, but the session of this connection does hold the lock : the run in progress keeps it */
+    @Test
+    public void lockHeldByTheSessionOfThisConnectionIsNotTakenOver( ) throws Exception
+    {
+        Database holder = open( URL );
+        ChangelogLockService.lockForRun( holder );
+        String strLockedBy = lockedBy( );
+        // another object on the same connection
+        Database other = DatabaseFactory.getInstance( ).findCorrectDatabaseImplementation( new JdbcConnection( connection( holder ) ) );
+        LockServiceFactory.getInstance( ).resetAll( );
+        try ( LogCapture log = new LogCapture( "lutece.init" ) )
+        {
+            assertThrows( LockException.class, ( ) -> ChangelogLockService.lockForRun( other ) );
+            assertFalse( log.text( ).contains( "taken over" ), log.text( ) );
+        }
+        assertEquals( strLockedBy, lockedBy( ) );
+        holder.close( );
+    }
+
+    /** an instance that takes the lock over has the session lock while the row still names the dead session */
+    @Test
+    public void noKillStatementForADeadSession( ) throws Exception
+    {
+        Database killed = open( URL );
+        Database successor = open( URL );
+        Database waiter = open( URL );
+        try ( LogCapture log = new LogCapture( "lutece.init" ) )
+        {
+            ChangelogLockService.lockForRun( killed );
+            long lDead = LockMark.parse( lockedBy( ) ).session( );
+            kill( killed );
+            SessionLock lock = SessionLock.of( successor );
+            for ( int i = 0; i < 20 && !lock.tryAcquire( ); i++ )
+            {
+                Thread.sleep( 250 );
+            }
+            assertTrue( lock.isHeld( ) );
+            assertEquals( lock.getSession( ), SessionLock.of( waiter ).getHolderSession( ) );
+            CompletableFuture<ChangelogLockService.RunLock> waiting = waitForLock( waiter );
+            assertThrows( TimeoutException.class, ( ) -> waiting.get( 3, TimeUnit.SECONDS ) );
+            assertTrue( log.text( ).contains( "another instance is taking it over" ), log.text( ) );
+            assertFalse( log.text( ).contains( lock.killStatement( lDead ) ), log.text( ) );
+            lock.release( );
+            waiting.get( 20, TimeUnit.SECONDS ).close( );
+        }
+        assertNull( lockedBy( ), "given back" );
+        successor.close( );
+        waiter.close( );
+    }
+
     @Test
     public void waitEndsWhenTheDatabaseIsLostOrTheThreadInterrupted( ) throws Exception
     {
@@ -259,10 +330,12 @@ public class SessionLockDatabaseTest
         ChangelogLockService.lockForRun( first ).close( );
         SessionLock mine = SessionLock.of( first );
         String [ ] rows = {
-                // another version of the plugin, another tool ; another database server ; the same session, seen through a pooler
+                // another version of the plugin, another tool ; another database server ; the same session, shared through a pooler,
+                // which holds the lock of the other run
                 "lutece-0 (10.1.2.3)", new LockMark( "lutece-0", "elsewhere:3306", 1, null, null ).toString( ),
                 new LockMark( "lutece-0", mine.getServer( ), mine.getSession( ), null, null ).toString( )
         };
+        assertTrue( mine.tryAcquire( ) );
         for ( String row : rows )
         {
             sql( "UPDATE " + TABLE + " SET locked = " + ( POSTGRESQL ? "true" : "1" ) + ", lockgranted = CURRENT_TIMESTAMP, lockedby = '"
@@ -270,6 +343,7 @@ public class SessionLockDatabaseTest
             assertThrows( LockException.class, ( ) -> ChangelogLockService.lockForRun( first ), row );
             assertEquals( row, lockedBy( ), "left as it is" );
         }
+        mine.release( );
         first.close( );
     }
 

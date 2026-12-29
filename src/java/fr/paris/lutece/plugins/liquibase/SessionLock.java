@@ -46,10 +46,12 @@ final class SessionLock
     {
         // GET_LOCK is global to the server : the name holds the schema
         MYSQL( "SELECT CONNECTION_ID()", "SELECT CONCAT(@@hostname, ':', @@port)", "SELECT GET_LOCK(?, 0)", "SELECT RELEASE_LOCK(?)",
-                "SELECT IS_USED_LOCK(?) = CONNECTION_ID()", "KILL %d" ),
+                "SELECT IS_USED_LOCK(?) = CONNECTION_ID()", "SELECT IS_USED_LOCK(?)", "KILL %d" ),
         POSTGRESQL( "SELECT pg_backend_pid()", "SELECT COALESCE(host(inet_server_addr()), 'local') || ':' || COALESCE(inet_server_port(), 0)",
                 "SELECT CASE WHEN pg_try_advisory_lock(?) THEN 1 ELSE 0 END", "SELECT CASE WHEN pg_advisory_unlock(?) THEN 1 ELSE 0 END",
                 "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND granted AND pid = pg_backend_pid()"
+                        + " AND ((classid::bigint << 32) | objid::bigint) = ?",
+                "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND granted"
                         + " AND ((classid::bigint << 32) | objid::bigint) = ?",
                 "SELECT pg_terminate_backend(%d)" );
 
@@ -58,15 +60,17 @@ final class SessionLock
         private final String _strAcquire;
         private final String _strRelease;
         private final String _strHeld;
+        private final String _strHolder;
         private final String _strKill;
 
-        Dialect( String strSession, String strServer, String strAcquire, String strRelease, String strHeld, String strKill )
+        Dialect( String strSession, String strServer, String strAcquire, String strRelease, String strHeld, String strHolder, String strKill )
         {
             _strSession = strSession;
             _strServer = strServer;
             _strAcquire = strAcquire;
             _strRelease = strRelease;
             _strHeld = strHeld;
+            _strHolder = strHolder;
             _strKill = strKill;
         }
     }
@@ -170,6 +174,21 @@ final class SessionLock
         return _bHeld && execute( _dialect._strHeld );
     }
 
+    /**
+     * @return whether the session of this connection holds the lock, even if this object did not take it : the row of a run that names the
+     *         number of this session is then not the one of a dead run
+     */
+    boolean isHeldBySession( )
+    {
+        return query( _dialect._strHeld ) == 1;
+    }
+
+    /** @return the number of the session that holds the lock, 0 when no session holds it or when it cannot be read */
+    long getHolderSession( )
+    {
+        return query( _dialect._strHolder );
+    }
+
     /** Gives the lock back ; the connection returns to the pool of the application, where it would keep it */
     void release( )
     {
@@ -181,6 +200,12 @@ final class SessionLock
     }
 
     private boolean execute( String strSql )
+    {
+        return query( strSql ) == 1;
+    }
+
+    /** @return the number the statement gives, 0 when it gives none or fails */
+    private long query( String strSql )
     {
         try ( PreparedStatement statement = connection( _database ).prepareStatement( strSql ) )
         {
@@ -194,14 +219,14 @@ final class SessionLock
             }
             try ( ResultSet result = statement.executeQuery( ) )
             {
-                return result.next( ) && result.getInt( 1 ) == 1;
+                return result.next( ) ? result.getLong( 1 ) : 0;
             }
         }
         catch( SQLException e )
         {
             LOG_INIT.debug( "LiquibaseRunner : session lock statement failed : {}", e.getMessage( ) );
             rollback( _database );
-            return false;
+            return 0;
         }
     }
 

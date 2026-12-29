@@ -178,7 +178,9 @@ public class ChangelogLockService extends StandardLockService
         LockMark mark = held != null && held.isLocked( ) ? LockMark.parse( held.getLockedBy( ) ) : null;
         boolean bAlive = false;
         if ( mark != null && sessionLock( ) != null && mark.server( ).equals( sessionLock( ).getServer( ) )
-                && mark.session( ) != sessionLock( ).getSession( ) )
+                // the number of this session : either this connection holds the lock for another object, or the holder is dead and the database
+                // server gave its number again, which MariaDB and MySQL do after a restart
+                && ( mark.session( ) != sessionLock( ).getSession( ) || !sessionLock( ).isHeldBySession( ) ) )
         {
             if ( sessionLock( ).tryAcquire( ) )
             {
@@ -209,7 +211,7 @@ public class ChangelogLockService extends StandardLockService
             {
                 if ( bAlive )
                 {
-                    LOG_INIT.warn( aliveMessage( holder, sessionLock( ).killStatement( mark.session( ) ) ) );
+                    LOG_INIT.warn( aliveMessage( holder, killStatement( LockMark.parse( holder.getLockedBy( ) ), sessionLock( ).getHolderSession( ) ) ) );
                 }
                 else
                 {
@@ -863,9 +865,29 @@ public class ChangelogLockService extends StandardLockService
      */
     static String aliveMessage( LockHolder holder, String strKill )
     {
+        if ( strKill == null )
+        {
+            return "LiquibaseRunner : waiting for the changelog lock, another instance is taking it over from " + holder.describe( );
+        }
         return "LiquibaseRunner : waiting for the changelog lock held by " + holder.describe( )
                 + "; its database session is alive, the migration is in progress. Only if that instance is known to be lost (node down), end its session: "
                 + strKill + ";";
+    }
+
+    /**
+     * The statement that ends the session of the holder, only when the row names the session that really holds the lock : an instance that
+     * takes the lock over has the session lock before it changes the row, which still names the dead session, whose number may be the one of
+     * another connection by now
+     *
+     * @param mark
+     *            the mark of the row
+     * @param lHolderSession
+     *            the session that holds the session lock, 0 if it is not known
+     * @return the statement, null when the row and the session lock do not name the same session
+     */
+    private String killStatement( LockMark mark, long lHolderSession )
+    {
+        return mark != null && mark.session( ) == lHolderSession ? sessionLock( ).killStatement( lHolderSession ) : null;
     }
 
     /** @return what {@link #otherServerHint(LockMark, String)} says of the holder for the connection of this start */
